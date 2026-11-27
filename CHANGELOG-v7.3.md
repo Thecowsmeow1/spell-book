@@ -31,6 +31,7 @@ Changes since v7.2 (`CHANGELOG-v7.2.md`).
 
 ### 4. The Bash tool
 - On the Tools tab, with the same Find box, command box, list and help.
+- Commands can be deleted (**Delete command** in the help, or many at once in **Manage commands**, grouped by manual section, built-ins and help text) and restored.
 - Commands come from text you paste or upload: man pages (one or several in a file), `--help` output and Bash's `help`. No script is needed.
 - Completes imported commands, subcommands and options, including grouped short options (`-la`) and `--option=`.
 - The text is saved under `spellbook_bash_v1`, in IndexedDB like notes, so it is in the data file and backups.

@@ -28,6 +28,66 @@
   height: 2.4rem;
   padding: 0.55rem 0.7rem;
 }
+.bash-delete {
+  margin-bottom: 0.4rem;
+}
+.bash-manage[hidden] {
+  display: none;
+}
+.bash-manage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-height: 0;
+  padding: 0.9rem 1.1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.87rem;
+}
+.bash-manage-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.bash-manage select,
+.bash-manage input[type='search'] {
+  padding: 0.4rem 0.6rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 0.85rem;
+}
+.bash-manage input[type='search'] {
+  width: 18rem;
+}
+.bash-manage-list {
+  flex: 1;
+  min-height: 8rem;
+  overflow: auto;
+  padding: 0.3rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.bash-manage-list label {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.2rem 0.45rem;
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+.bash-manage-list label:hover {
+  background: var(--surface2);
+}
+.bash-manage-list code {
+  font-family: var(--mono);
+}
 .bash-hint {
   min-height: 1.2rem;
   margin: 0.4rem 0;

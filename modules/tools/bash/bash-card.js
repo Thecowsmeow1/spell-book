@@ -16,6 +16,7 @@
       <span class="bash-prompt" aria-hidden="true">Find</span>
       <input type="search" id="bash-search" aria-controls="bash-options" aria-label="Find a command" placeholder="Find an imported command by name or what it does" autocomplete="off" spellcheck="false" />
       <button type="button" class="btn" id="bash-import-toggle" aria-expanded="false" aria-controls="bash-import">Import manuals</button>
+      <button type="button" class="btn secondary" id="bash-manage-toggle" aria-expanded="false" aria-controls="bash-manage">Manage commands</button>
     </div>
     <div class="bash-bar">
       <span class="bash-prompt" aria-hidden="true">$</span>
@@ -39,6 +40,21 @@ help cd > cd.txt</pre>
       <p class="bash-result" id="bash-result" role="status"></p>
       <h3 id="bash-count">Imported</h3>
       <ul id="bash-imported"></ul>
+    </section>
+    <section class="bash-manage" id="bash-manage" hidden aria-label="Manage commands">
+      <div class="bash-manage-row">
+        <select id="bash-manage-show" aria-label="Which commands"><option value="listed">Listed commands</option><option value="deleted">Deleted commands</option></select>
+        <select id="bash-manage-group" aria-label="Group"></select>
+        <input type="search" id="bash-manage-filter" aria-label="Filter by name" placeholder="Filter by name" autocomplete="off" spellcheck="false" />
+      </div>
+      <div class="bash-manage-row">
+        <button type="button" class="btn secondary sm" id="bash-manage-all">Select all shown</button>
+        <button type="button" class="btn secondary sm" id="bash-manage-none">Clear selection</button>
+        <button type="button" class="btn sm" id="bash-manage-apply">Delete selected</button>
+        <span class="bash-muted" id="bash-manage-note" role="status"></span>
+      </div>
+      <div class="bash-manage-list" id="bash-manage-list"></div>
+      <p class="bash-muted">Tick commands one by one, Shift+click to tick a range, or pick a group and select all of it. Deleted commands can be restored here.</p>
     </section>
     <div class="bash-body" id="bash-body">
       <div class="bash-options" id="bash-options" role="listbox" aria-label="What can come next"></div>

@@ -7,7 +7,11 @@
  * and ↑ move through the list, Esc lets Tab leave the box. In the Find box,
  * Enter or a click puts a command in the command box.
  *
- * Saved under spellbook_bash_v1: { pages: { name: text } }. The text is kept
+ * Delete command, under a command's name in the help, takes it out of the list.
+ * Manage commands deletes or restores many at once: ticked one by one, by
+ * Shift+click ranges, or a whole group. Deleting only hides: the text is kept.
+ *
+ * Saved under spellbook_bash_v1: { pages: { name: text }, deleted: [names] }. The text is kept
  * and read again at each start, so a better reader improves old imports. It is
  * a large value (IndexedDB, js/core/datafile.js). It is only ever shown as
  * text.
@@ -29,6 +33,10 @@
   const parser = window.SpellBookBashParse
 
   let pages = {} // name → imported text
+  let deleted = [] // names taken out of the list
+  let everything = [] // every imported command, the deleted ones too
+  const ticked = new Set() // names ticked in Manage commands
+  let lastTicked = -1 // where a Shift+click range starts
   let engine = null
   let state = null // what the list shows: a complete() or search() result
   let finding = false
@@ -42,37 +50,157 @@
     try {
       const stored = JSON.parse(window.DataFile.getItem(KEY) || '{}')
       const found = stored && typeof stored.pages === 'object' && stored.pages ? stored.pages : {}
-      return Object.fromEntries(Object.entries(found).filter(([, text]) => typeof text === 'string'))
+      return {
+        pages: Object.fromEntries(Object.entries(found).filter(([, text]) => typeof text === 'string')),
+        deleted: Array.isArray(stored.deleted) ? stored.deleted.filter((name) => typeof name === 'string') : [],
+      }
     } catch {
-      return {}
+      return { pages: {}, deleted: [] }
     }
   }
 
-  async function store(next) {
+  async function store(next, gone = deleted) {
+    // A name is only kept as deleted while its manual is here.
+    const kept = gone.filter((name) => name in next)
     const stored = Object.keys(next).length
-      ? await window.DataFile.setItem(KEY, JSON.stringify({ pages: next }))
+      ? await window.DataFile.setItem(KEY, JSON.stringify({ pages: next, deleted: kept }))
       : (await window.DataFile.removeItem(KEY), true)
     if (stored === false) throw new Error('Browser storage is full or unavailable; nothing was changed.')
     pages = next
+    deleted = kept
     rebuild()
   }
 
+  // The group Manage commands lists a manual under: bash has no modules, so it
+  // is the kind of page, from its first line.
+  function groupOf(text) {
+    const first = parser.clean(text).trim().split('\n')[0] || ''
+    const section = first.match(/^\S+\((\d)[a-z]*\)\s{2,}/)
+    if (section) {
+      const named = { 1: 'User commands', 5: 'File formats', 6: 'Games', 7: 'Miscellaneous', 8: 'Administration' }[section[1]]
+      return `${named || 'Manual'} (section ${section[1]})`
+    }
+    return /^([\w.:[\]-]+): \1(\s|$)/.test(first) ? 'Bash built-ins' : 'Help text'
+  }
+
   function rebuild() {
-    const commands = Object.entries(pages)
-      .map(([name, text]) => ({ ...parser.parse(text, name), text }))
+    everything = Object.entries(pages)
+      .map(([name, text]) => ({ ...parser.parse(text, name), text, group: groupOf(text) }))
       .sort((a, b) => a.name.localeCompare(b.name))
-    engine = window.SpellBookBash.create(commands)
+    engine = window.SpellBookBash.create(everything.filter((c) => !deleted.includes(c.name)))
     shown = null
     help.replaceChildren()
     renderImported()
+    renderManage()
     if (finder.value.trim() && finding) find()
     else update()
+  }
+
+  // ─── Deleting and restoring ─────────────────────────────────────────
+  const counted = (n) => `${n} command${n === 1 ? '' : 's'}`
+
+  function setDeleted(names, deleting) {
+    const kept = deleted.filter((name) => !names.includes(name))
+    return store(pages, deleting ? [...kept, ...names] : kept)
+  }
+
+  function deleteCommand(name) {
+    setDeleted([name], true).then(
+      () => ($('bash-hint').textContent = `Deleted ${name}. Restore it under Manage commands.`),
+      (error) => ($('bash-hint').textContent = error.message),
+    )
+  }
+
+  // ─── Manage commands ────────────────────────────────────────────────
+  const showingDeleted = () => $('bash-manage-show').value === 'deleted'
+  const manageable = () => everything.filter((c) => deleted.includes(c.name) === showingDeleted())
+
+  // Those the group list and the filter box leave showing.
+  function matching() {
+    const group = $('bash-manage-group').value
+    const words = $('bash-manage-filter').value.toLowerCase().split(/\s+/).filter(Boolean)
+    return manageable().filter((c) => (!group || c.group === group) && words.every((w) => c.name.toLowerCase().includes(w)))
+  }
+
+  function renderManage() {
+    if ($('bash-manage').hidden) return
+    const all = manageable()
+    const counts = new Map()
+    all.forEach((c) => counts.set(c.group, (counts.get(c.group) || 0) + 1))
+    const select = $('bash-manage-group')
+    const chosen = select.value
+    select.replaceChildren(
+      new Option(`All groups (${all.length})`, ''),
+      ...[...counts].sort((a, b) => a[0].localeCompare(b[0])).map(([name, n]) => new Option(`${name} (${n})`, name)),
+    )
+    select.value = counts.has(chosen) ? chosen : ''
+    // Only what is still on this list stays ticked.
+    const names = new Set(all.map((c) => c.name))
+    ticked.forEach((name) => !names.has(name) && ticked.delete(name))
+    renderChoices()
+  }
+
+  function renderChoices() {
+    const choices = matching()
+    lastTicked = -1
+    $('bash-manage-list').replaceChildren(
+      ...choices.map((command, i) => {
+        const label = el('label')
+        const box = el('input')
+        box.type = 'checkbox'
+        box.checked = ticked.has(command.name)
+        box.addEventListener('click', (e) => {
+          // Shift+click ticks everything from the last one clicked to here.
+          const range = e.shiftKey && lastTicked >= 0
+          const boxes = $('bash-manage-list').querySelectorAll('input')
+          for (let at = range ? Math.min(lastTicked, i) : i; at <= (range ? Math.max(lastTicked, i) : i); at += 1) {
+            boxes[at].checked = box.checked
+            if (box.checked) ticked.add(choices[at].name)
+            else ticked.delete(choices[at].name)
+          }
+          lastTicked = i
+          countTicked()
+        })
+        label.append(box, el('code', '', command.name), el('span', 'bash-muted', command.group))
+        return label
+      }),
+    )
+    if (!choices.length) {
+      const empty = !everything.length ? 'Nothing is imported yet.' : showingDeleted() && !deleted.length ? 'Nothing is deleted.' : 'No command matches.'
+      $('bash-manage-list').append(el('p', 'bash-muted', empty))
+    }
+    countTicked()
+  }
+
+  function countTicked() {
+    const choices = matching()
+    const hidden = ticked.size - choices.filter((c) => ticked.has(c.name)).length
+    const apply = $('bash-manage-apply')
+    apply.textContent = `${showingDeleted() ? 'Restore' : 'Delete'} ${ticked.size ? counted(ticked.size) : 'selected'}`
+    apply.disabled = !ticked.size
+    $('bash-manage-all').textContent = `Select all ${choices.length} shown`
+    $('bash-manage-all').disabled = !choices.length
+    $('bash-manage-none').disabled = !ticked.size
+    $('bash-manage-note').textContent = ticked.size ? `${ticked.size} selected${hidden ? `, ${hidden} of them not shown` : ''}.` : ''
+  }
+
+  function applyTicked() {
+    const names = [...ticked]
+    const restoring = showingDeleted()
+    // Many at once is easy to do by mistake.
+    if (names.length > 20 && !confirm(`${restoring ? 'Restore' : 'Delete'} ${counted(names.length)}?`)) return
+    ticked.clear()
+    setDeleted(names, !restoring).then(
+      () => ($('bash-manage-note').textContent = `${restoring ? 'Restored' : 'Deleted'} ${counted(names.length)}.`),
+      (error) => ($('bash-manage-note').textContent = error.message),
+    )
   }
 
   // ─── Import ─────────────────────────────────────────────────────────
   // sources: [{ text, name, from }]
   async function add(sources) {
     const next = { ...pages }
+    let gone = [...deleted]
     const added = []
     const problems = []
     sources.forEach(({ text, name, from }) => {
@@ -84,13 +212,15 @@
         else if (part.length > PAGE_LIMIT) problems.push(`${read.name} is too long to keep.`)
         else {
           next[read.name] = part
+          // Importing a deleted command brings it back.
+          gone = gone.filter((n) => n !== read.name)
           added.push(`${read.name} (${read.options.length} option${read.options.length === 1 ? '' : 's'})`)
         }
       })
     })
     const result = $('bash-result')
     try {
-      if (added.length) await store(next)
+      if (added.length) await store(next, gone)
       result.textContent = [added.length ? `Added ${added.join(', ')}.` : '', ...problems].filter(Boolean).join(' ')
     } catch (error) {
       result.textContent = error.message
@@ -99,7 +229,9 @@
   }
 
   function renderImported() {
-    const names = Object.keys(pages).sort((a, b) => a.localeCompare(b))
+    const names = Object.keys(pages)
+      .filter((name) => !deleted.includes(name))
+      .sort((a, b) => a.localeCompare(b))
     $('bash-count').textContent = `Imported (${names.length})`
     $('bash-imported').replaceChildren(
       ...names.map((name) => {
@@ -120,22 +252,34 @@
     )
   }
 
-  function showImport(open) {
-    $('bash-import').hidden = !open
-    $('bash-body').hidden = open
-    $('bash-import-toggle').setAttribute('aria-expanded', String(open))
-    $('bash-import-toggle').textContent = open ? 'Close import' : 'Import manuals'
+  // 'import', 'manage', or null for the command list and help.
+  function showPanel(which) {
+    $('bash-body').hidden = Boolean(which)
+    ;[
+      ['import', 'Import manuals', 'Close import'],
+      ['manage', 'Manage commands', 'Close manage'],
+    ].forEach(([name, closed, open]) => {
+      const on = which === name
+      $(`bash-${name}`).hidden = !on
+      $(`bash-${name}-toggle`).setAttribute('aria-expanded', String(on))
+      $(`bash-${name}-toggle`).textContent = on ? open : closed
+    })
+    if (which === 'manage') renderManage()
   }
+  const showImport = (open) => showPanel(open ? 'import' : null)
 
   // ─── The list ───────────────────────────────────────────────────────
   function update() {
     if (!engine) return
     finding = false
     state = engine.complete(input.value, input.selectionStart)
-    const empty = Object.keys(pages).length
+    const listed = everything.length - deleted.length
+    const empty = listed
       ? 'No choices here. Type it, then a space to see what comes next.'
-      : 'Nothing imported yet. Click Import manuals.'
-    show(Object.keys(pages).length ? state.hint : '', empty)
+      : everything.length
+        ? 'Every command is deleted. Click Manage commands to restore.'
+        : 'Nothing imported yet. Click Import manuals.'
+    show(listed ? state.hint : '', empty)
   }
 
   function find() {
@@ -272,7 +416,11 @@
     }
     if (shown !== command) {
       shown = command
-      const parts = [el('h2', '', command.name), el('p', 'bash-synopsis', command.summary)]
+      const remove = el('button', 'btn secondary sm bash-delete', 'Delete command')
+      remove.type = 'button'
+      remove.title = `Take ${command.name} out of this list (it can be restored)`
+      remove.addEventListener('click', () => deleteCommand(command.name))
+      const parts = [el('h2', '', command.name), remove, el('p', 'bash-synopsis', command.summary)]
       if (command.description && command.description !== command.summary) {
         command.description.split('\n\n').forEach((para) => parts.push(el('p', '', para)))
       }
@@ -347,6 +495,23 @@
     }
   })
   $('bash-import-toggle').addEventListener('click', () => showImport($('bash-import').hidden))
+  $('bash-manage-toggle').addEventListener('click', () => showPanel($('bash-manage').hidden ? 'manage' : null))
+  $('bash-manage-show').addEventListener('change', () => {
+    ticked.clear()
+    $('bash-manage-note').textContent = ''
+    renderManage()
+  })
+  $('bash-manage-group').addEventListener('change', renderChoices)
+  $('bash-manage-filter').addEventListener('input', renderChoices)
+  $('bash-manage-all').addEventListener('click', () => {
+    matching().forEach((c) => ticked.add(c.name))
+    renderChoices()
+  })
+  $('bash-manage-none').addEventListener('click', () => {
+    ticked.clear()
+    renderChoices()
+  })
+  $('bash-manage-apply').addEventListener('click', applyTicked)
   $('bash-add').addEventListener('click', async () => {
     const text = $('bash-text').value
     if (!text.trim()) {
@@ -416,7 +581,7 @@
   // The manuals are read the first time the tool is shown.
   document.addEventListener('spellbook:tool', (e) => {
     if (e.detail.id !== 'bash' || engine) return
-    pages = readStored()
+    ;({ pages, deleted } = readStored())
     rebuild()
     if (!Object.keys(pages).length) showImport(true)
   })
