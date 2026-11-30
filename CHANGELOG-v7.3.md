@@ -40,6 +40,8 @@ Changes since v7.2 (`CHANGELOG-v7.2.md`).
 
 ## Tools
 
+- **Add to Spell Book** on the PowerShell and Bash tools opens the New Command window filled in with the command you built (title, platform, description). `<name>` becomes a field; brackets are escaped so they stay part of the command. File: `modules/tools/tools-save.js`.
+
 ### 5. Redesigned Tools page
 - A list of tools on the left and the chosen tool on the right, in place of the grid of cards. The tool last open is remembered in the browser.
 - Drag a tool by its dotted handle, or press **Ctrl+Shift+↑/↓**, to reorder the list; **Default order** (under Choose tools) and **Clear Settings** undo it. `js/core/reorder.js` gained a `vertical` option for this.

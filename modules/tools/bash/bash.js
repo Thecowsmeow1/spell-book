@@ -549,6 +549,18 @@
     input.focus()
     update()
   })
+  window.SpellBookToolsSave.wire({
+    button: $('bash-save'),
+    input,
+    platforms: ['Bash', 'Linux'],
+    describe: (line) => {
+      const [first, second] = line.replace(/^sudo\s+/, '').split(/[\s|;&()]+/)
+      // "git commit" has a manual of its own.
+      const command = engine && (engine.find(`${first} ${second}`) || engine.find(first))
+      return command ? { name: command.name, summary: command.summary } : null
+    },
+    say: (...nodes) => $('bash-hint').replaceChildren(...nodes),
+  })
   $('bash-copy').addEventListener('click', () => {
     const button = $('bash-copy')
     navigator.clipboard.writeText(input.value.trim()).then(

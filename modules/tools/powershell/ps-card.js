@@ -22,6 +22,7 @@
     <div class="ps-bar">
       <span class="ps-prompt" aria-hidden="true">PS&gt;</span>
       <input type="text" id="ps-input" role="combobox" aria-controls="ps-options" aria-expanded="true" aria-autocomplete="list" aria-label="PowerShell command" placeholder="Build a command: start typing a cmdlet, such as Get-Child, then press Tab" autocomplete="off" autocapitalize="off" spellcheck="false" />
+      <button type="button" class="btn" id="ps-save" title="Save this command as a new Spell Book command">Add to Spell Book</button>
       <button type="button" class="btn secondary" id="ps-copy">Copy</button>
       <button type="button" class="btn secondary" id="ps-clear">Clear</button>
     </div>

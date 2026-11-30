@@ -446,6 +446,7 @@ Type a command and see what can come next, with its help beside it.
 
 - **Find** a command by name, alias or words about what it does. **↓** and **↑** show each one’s help; **Enter** or a click puts it in the command box, piped on if a command is already there.
 - **Build** it in the **PS>** box.
+- **Add to Spell Book** opens the New Command window filled in with what you built; nothing is saved until you press **Save**. Type a value as `<name>` (no spaces) to make it a field to fill in later. Brackets get a `\` in front in the template so they stay part of the command. It needs Spells.
 - **Complete** cmdlets, parameters and listed values: **Tab** puts a choice in the command and each further **Tab** swaps in the next (**Shift+Tab** goes back), as in PowerShell; **Space** or **Enter** keeps it. **↓** and **↑** also move through the list, and **Esc** lets Tab leave the box.
 - The help shows the syntax, every parameter (type, aliases, values, position, default) and the examples; the parameter being typed opens by itself.
 - It can't suggest paths or other values only a running PowerShell knows, and it runs nothing.
@@ -462,6 +463,7 @@ Like the PowerShell tool, for Linux commands, from manuals you import.
 - **Delete command**, under a command’s name in the help, takes it out of the list. **Manage commands** deletes or restores many at once: tick them, **Shift+click** a range, or pick a group (the manual section, Bash built-ins or help text) and **Select all shown**.
 - **Find** an imported command by name or by what it and its options do.
 - **Build** it in the **$** box: **Tab** (and **Shift+Tab**) swaps through commands, subcommands and options; **Space** or **Enter** keeps one. The help shows the synopsis, each option, examples and the full text.
+- **Add to Spell Book** saves what you built as a new command, as in the PowerShell tool.
 - Manuals are free text, so some options may be missed; the full text is always there. It runs nothing and can't suggest files.
 - The imports are saved in the data file; Import / Export copies them with the **Bash manuals** group.
 

@@ -5,6 +5,7 @@
  *                lists ps-export.ps1 builds
  *   bash/        Linux commands, from imported manuals
  *   man-import.js  the Man page importer
+ *   tools-save.js  "Add to Spell Book" for the PowerShell and Bash tools
  *   tools.js     a number converter, crontab and regex interpreters and the
  *                help harvester (ported from spell-book-hk)
  *   tools-codes.js  tables of protocol and Windows codes
@@ -21,6 +22,7 @@ SpellBook.module({
     'tools-help.js',
     'tools-codes.js',
     'man-import.js',
+    'tools-save.js',
     // Each card goes to the top of the list, so Bash's is made first.
     'bash/bash-card.js',
     'powershell/ps-card.js',

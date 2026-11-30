@@ -737,6 +737,16 @@
     input.focus()
     update()
   })
+  window.SpellBookToolsSave.wire({
+    button: $('ps-save'),
+    input,
+    platforms: ['PowerShell'],
+    describe: (line) => {
+      const command = engine && engine.find(line.split(/[\s|;()]+/)[0])
+      return command ? { name: command.n, summary: command.s } : null
+    },
+    say: (...nodes) => $('ps-hint').replaceChildren(...nodes),
+  })
   $('ps-copy').addEventListener('click', () => {
     const button = $('ps-copy')
     navigator.clipboard.writeText(input.value.trim()).then(

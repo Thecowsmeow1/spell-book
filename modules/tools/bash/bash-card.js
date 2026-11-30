@@ -21,6 +21,7 @@
     <div class="bash-bar">
       <span class="bash-prompt" aria-hidden="true">$</span>
       <input type="text" id="bash-input" role="combobox" aria-controls="bash-options" aria-expanded="true" aria-autocomplete="list" aria-label="Bash command" placeholder="Build a command: start typing its name, then press Tab" autocomplete="off" autocapitalize="off" spellcheck="false" />
+      <button type="button" class="btn" id="bash-save" title="Save this command as a new Spell Book command">Add to Spell Book</button>
       <button type="button" class="btn secondary" id="bash-copy">Copy</button>
       <button type="button" class="btn secondary" id="bash-clear">Clear</button>
     </div>
