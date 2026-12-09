@@ -2311,11 +2311,25 @@
   drawArchiveFilter()
   archiveFilterButton.addEventListener('click', () => setShowArchived(!showArchived))
 
+  // Brings a row into view by scrolling only the list it is in.
+  function scrollWithin(row) {
+    let box = row.parentElement
+    while (box && box !== document.body && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) {
+      box = box.parentElement
+    }
+    if (!box || box === document.body) return
+    const r = row.getBoundingClientRect()
+    const b = box.getBoundingClientRect()
+    if (r.top < b.top) box.scrollTop -= b.top - r.top
+    else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom
+  }
+
   function focusSelectedRow() {
     const row = treeEl.querySelector('.notes-tree-row.selected')
     if (row) {
-      row.focus()
-      row.scrollIntoView({ block: 'nearest' })
+      // Not scrollIntoView, which can push the whole page up as the tree redraws.
+      row.focus({ preventScroll: true })
+      scrollWithin(row)
     }
   }
 

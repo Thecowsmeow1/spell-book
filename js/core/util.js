@@ -81,3 +81,11 @@ function attachHexField(colorInput) {
   })
   return text
 }
+
+// The page is exactly the window tall and never scrolls itself (each pane
+// does), yet focusing or revealing something can still push the whole page up,
+// leaving an empty strip along the bottom of the window. Put it back.
+window.addEventListener('scroll', () => {
+  const root = document.scrollingElement
+  if (root && (root.scrollTop || root.scrollLeft)) root.scrollTo(0, 0)
+})
