@@ -1,4 +1,4 @@
-# Spell Book v7.2 changes
+# Spell Book v8 changes
 
 ## The app
 

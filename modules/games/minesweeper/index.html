@@ -1,0 +1,550 @@
+<!doctype html>
+<!--
+  Minesweeper for Spell Book, standalone HTML with no external dependencies.
+  Install as modules/games/minesweeper/index.html and register in games-list.js.
+  Scores/settings use the Games tab's postMessage API; standalone uses localStorage.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minesweeper</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #10171f; --surface: #17212b; --surface2: #202e3b;
+    --border: #34434f; --text: #d8e5ed; --muted: #9cadbb; --accent: #459fbd;
+    /* Derive the playing field from the same palette as the host. */
+    --board: var(--bg); --grid: var(--border); --number: var(--text);
+    --covered: var(--accent); --marked: var(--muted);
+    --accent-ink: #10171f; --marked-ink: #10171f;
+    --blast: #d64b4b; --blast-ink: #10171f; --wrong: #b96f75;
+    --cleared: var(--accent);
+  }
+  :root[data-mode="light"] { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  button:disabled { cursor: default; opacity: .5; }
+  .game { width: min(100%, var(--game-width, 860px)); margin: auto; padding: 20px 24px 24px; }
+  .heading { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .brand { background: var(--covered); color: var(--accent-ink); width: 44px; height: 44px; border-radius: 13px;
+    display: grid; place-items: center; flex: none; }
+  .brand svg { width: 27px; height: 27px; }
+  h1 { font-size: 25px; line-height: 1.15; font-weight: 660; letter-spacing: -.6px; margin: 0; }
+  .subtitle { color: var(--muted); margin: 3px 0 0; font-size: 12px; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 18px; margin-bottom: 12px; }
+  .label { display: block; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .11em; text-transform: uppercase; margin-bottom: 5px; }
+  .segment { display: inline-flex; background: var(--surface); border: 1px solid var(--border); padding: 3px; gap: 2px; border-radius: 9px; }
+  .segment button { background: transparent; color: var(--muted); border: 0; padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: 550; }
+  .segment button:hover { color: var(--text); background: var(--surface2); }
+  .segment button[aria-pressed="true"] { background: var(--covered); color: var(--accent-ink); }
+  .control-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .btn { display: inline-flex; gap: 7px; align-items: center; justify-content: center; min-height: 37px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 8px; padding: 7px 11px; font-size: 13px; font-weight: 550; }
+  .btn:hover { background: var(--surface2); border-color: var(--accent); }
+  .btn.primary { background: var(--covered); color: var(--accent-ink); border-color: transparent; }
+  .btn.primary:hover { filter: brightness(1.12); }
+  .btn svg { width: 16px; height: 16px; flex: none; }
+  .mapping { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
+  .mapping strong { color: var(--text); font-weight: 550; }
+  .mapping kbd, .hint kbd { font: inherit; font-size: 11px; border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px; }
+  .stage { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+  .hud { display: grid; grid-template-columns: 1fr minmax(120px, 1.6fr) 1fr; align-items: center; gap: 10px; padding: 12px 18px; }
+  .metric { display: flex; align-items: center; gap: 9px; }
+  .metric:last-child { justify-content: flex-end; text-align: right; }
+  .metric svg { width: 23px; height: 23px; color: var(--muted); flex: none; }
+  .metric .label { margin: 0; letter-spacing: .07em; }
+  .metric b { font-size: 23px; line-height: 1.2; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .status { text-align: center; min-width: 0; }
+  .status b { display: block; font-size: 14px; font-weight: 650; }
+  .status small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+  .status[data-state="lost"] b { color: #e46a6a; }
+  .status[data-state="won"] b { color: #65b990; }
+  .board-scroll { overflow: auto; background: var(--board); padding: 14px; }
+  .board { --tile: 36px; display: grid; grid-template-columns: repeat(var(--cols), var(--tile));
+    width: max-content; margin: auto; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  .cell { position: relative; width: var(--tile); height: var(--tile); padding: 0; border: 0;
+    background: transparent; color: var(--number); display: grid; place-items: center;
+    font-size: calc(var(--tile) * .49); font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums; }
+  .cell::before { content: ''; position: absolute; inset: 2px; border-radius: calc(var(--tile) * .13);
+    background-color: var(--fill, transparent); pointer-events: none; }
+  .cell > * { position: relative; z-index: 1; pointer-events: none; }
+  .cell.covered { --fill: var(--covered); color: var(--accent-ink); }
+  /* Solid islands: no grid strokes inside covered or flagged regions.
+     A lost game's newly exposed mines share the covered accent island;
+     correctly flagged mines on a loss and all mines on a win use muted islands. */
+  .cell.flagged, .cell.won-mine { --fill: var(--marked); color: var(--marked-ink); }
+  .cell.mine { --fill: var(--covered); color: var(--accent-ink); }
+  .cell.exploded { --fill: var(--blast); color: var(--blast-ink); }
+  .cell.wrong { --fill: var(--wrong); color: var(--blast-ink); }
+  .cell.join-t::before { top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+  .cell.join-b::before { bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  .cell.join-l::before { left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+  .cell.join-r::before { right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  .cell.open::before { inset: 0; border-radius: 0; background:
+    linear-gradient(var(--grid), var(--grid)) center top / 66% 1px no-repeat,
+    linear-gradient(var(--grid), var(--grid)) center bottom / 66% 1px no-repeat,
+    linear-gradient(var(--grid), var(--grid)) left center / 1px 66% no-repeat,
+    linear-gradient(var(--grid), var(--grid)) right center / 1px 66% no-repeat; }
+  .cell.open[data-number="0"] { cursor: default; }
+  .cell svg { width: 56%; height: 56%; }
+  .cell.flagged svg { width: 47%; height: 47%; }
+  .cell[data-number]:not([data-number="0"]) { font-weight: 540; }
+  @media (hover: hover) {
+    .board:not(.finished) .cell.covered:hover::before, .board:not(.finished) .cell.flagged:hover::before { filter: brightness(1.19); }
+    .board:not(.finished) .cell.open:not([data-number="0"]):hover { background: var(--surface2); }
+  }
+  .cell:focus-visible { outline: 2px solid var(--text); outline-offset: -3px; z-index: 2; border-radius: 5px; }
+  .board.finished .cell { cursor: default; }
+  .progress { height: 3px; background: var(--surface2); }
+  .progress span { display: block; height: 100%; width: 0; background: var(--covered); transition: width .17s ease-out; }
+  .progress[data-state="won"] span { background: var(--cleared); }
+  .progress[data-state="lost"] span { background: var(--blast); }
+  .board-foot { display: flex; justify-content: space-between; gap: 8px; padding: 8px 14px; color: var(--muted); font-size: 11px; }
+  .records { margin-top: 16px; }
+  .records-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
+  .records-head h2 { font-size: 13px; font-weight: 650; margin: 0; }
+  .reset { border: 0; background: transparent; color: var(--muted); padding: 3px; font-size: 11px; }
+  .reset:hover { color: var(--text); text-decoration: underline; }
+  .score-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .score { padding: 10px 12px; border: 1px solid var(--border); background: var(--surface); border-radius: 9px; }
+  .score b { display: block; font-size: 20px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .score span { color: var(--muted); font-size: 11px; }
+  .hint { margin: 13px 0 0; color: var(--muted); font-size: 12px; }
+  .hint strong { color: var(--text); font-weight: 600; }
+  #save-notice { color: var(--muted); font-size: 11px; margin: 8px 0 0; }
+  #save-notice:empty { display: none; }
+  @media (max-width: 600px) {
+    .game { padding: 12px 10px 16px; } .heading { margin-bottom: 12px; }
+    .hud { padding: 10px; gap: 6px; grid-template-columns: 1fr 1.4fr 1fr; }
+    .metric { gap: 4px; } .metric svg { width: 17px; height: 17px; } .metric b { font-size: 19px; }
+    .metric .label { font-size: 9px; } .status b { font-size: 12px; } .status small { font-size: 10px; }
+    .board-scroll { padding: 8px; } .score { padding: 8px; } .score b { font-size: 17px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .progress span { transition: none; } }
+</style>
+</head>
+<body>
+<main class="game">
+  <header class="heading">
+    <span class="brand" id="brand" aria-hidden="true"></span>
+    <div><h1>Minesweeper</h1><p class="subtitle">Find the pattern. Clear the field.</p></div>
+  </header>
+  <div class="toolbar">
+    <div><span class="label">Difficulty</span><div class="segment" id="levels" role="group" aria-label="Difficulty">
+      <button type="button" data-level="easy">Easy</button><button type="button" data-level="normal">Normal</button><button type="button" data-level="hard">Hard</button>
+    </div></div>
+    <div class="control-actions">
+      <button class="btn" id="swap" type="button" aria-pressed="false" title="Swap reveal and flag mouse buttons (S)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4"/></svg>Swap clicks</button>
+      <button class="btn primary" id="again" type="button" title="New game (N)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>New game</button>
+    </div>
+  </div>
+  <div class="mapping"><span id="mapping"><strong>Left:</strong> Reveal &nbsp;·&nbsp; <strong>Right:</strong> Flag</span><span id="configuration"></span></div>
+  <section class="stage" aria-label="Game field">
+    <div class="hud">
+      <div class="metric"><span id="hud-mine" style="display:flex" aria-hidden="true"></span><div><span class="label">Mines left</span><b id="remaining">40</b></div></div>
+      <div class="status" id="status" role="status" aria-live="polite"><b id="status-title">Ready to play</b><small id="status-detail">Either mouse button starts with a safe reveal.</small></div>
+      <div class="metric"><div><span class="label">Time</span><b id="time">0:00</b></div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l4 2.5"/></svg></div>
+    </div>
+    <div class="board-scroll" id="board-scroll"><div class="board" id="board" role="group" aria-label="Minesweeper board"></div></div>
+    <div class="progress" id="progress" role="progressbar" aria-label="Safe cells cleared" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="progress-fill"></span></div>
+    <div class="board-foot"><span id="cleared">0 / 216 cleared</span><span id="percent">0% cleared</span></div>
+  </section>
+  <section class="records" aria-label="Score tracking">
+    <div class="records-head"><h2 id="records-title">Normal records</h2><button type="button" class="reset" id="reset">Reset scores</button></div>
+    <div class="score-grid">
+      <div class="score"><b id="best">—</b><span>Best time</span></div>
+      <div class="score"><b id="wins">0</b><span>Wins</span></div>
+      <div class="score"><b id="losses">0</b><span>Losses</span></div>
+      <div class="score"><b id="rate">—</b><span>Win rate</span></div>
+    </div>
+  </section>
+  <p class="hint"><strong>First click:</strong> either mouse button reveals safely, regardless of the mapping. <strong>Quick clear:</strong> click a revealed number with either mouse button when it has at least that many adjacent flags. Incorrect flags can cost you the game. <strong>Keyboard:</strong> arrows to move, <kbd>Enter</kbd> / <kbd>Space</kbd> to reveal, <kbd>F</kbd> to flag, <kbd>S</kbd> to swap, <kbd>N</kbd> for a new game. On touch, use Swap clicks to switch between reveal and flag.</p>
+  <p id="save-notice" role="status"></p>
+</main>
+<script>
+;(() => {
+  'use strict'
+  // ─── Configuration and persistent settings ──────────────────────────
+  const LEVELS = {
+    easy:   { name: 'Easy', rows: 9, cols: 9, mines: 10 },
+    normal: { name: 'Normal', rows: 16, cols: 16, mines: 40 },
+    hard:   { name: 'Hard', rows: 16, cols: 30, mines: 99 },
+  }
+  const $ = (id) => document.getElementById(id)
+  const board = $('board')
+  const embedded = window.parent !== window
+  const STORAGE_KEY = 'spellbook_minesweeper_v1'
+  const emptyStats = () => ({ wins: 0, losses: 0, bestMs: null })
+  const state = { version: 1, level: 'normal', swapped: false, byLevel: {} }
+  for (const level of Object.keys(LEVELS)) state.byLevel[level] = emptyStats()
+  let loaded = !embedded, hostConnected = false, handshakeTimer = null
+  let round, cells = [], focusIndex = 0, timer = null, resetTimer = null
+  let localStorageOK = true
+
+  // Distinct vector icons for mines and flags (no emoji or remote assets).
+  const mineSvg = '<svg viewBox="0 0 32 32" aria-hidden="true" fill="currentColor"><path d="M12 1h8l1 4 3-1 5 5-1 3 3 1v7l-3 1 1 3-5 5-3-1-1 3h-8l-1-3-3 1-5-5 1-3-3-1v-7l3-1-1-3 5-5 3 1z M13 13h6v6h-6z" fill-rule="evenodd"/></svg>'
+  const flagSvg = '<svg viewBox="0 0 32 32" aria-hidden="true" fill="currentColor"><path d="M7 4h3v3h15l-5 6 5 6H10v9h16v3H3v-3h4z"/></svg>'
+  const wrongSvg = '<svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M7 7l18 18M25 7 7 25"/></svg>'
+  $('brand').innerHTML = mineSvg; $('hud-mine').innerHTML = mineSvg
+
+  function restore(data) {
+    if (!data || typeof data !== 'object') return
+    if (Object.hasOwn(LEVELS, data.level)) state.level = data.level
+    if (typeof data.swapped === 'boolean') state.swapped = data.swapped
+    for (const level of Object.keys(LEVELS)) {
+      const source = data.byLevel?.[level]
+      if (!source || typeof source !== 'object') continue
+      const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : 0
+      state.byLevel[level] = {
+        wins: count(source.wins), losses: count(source.losses),
+        bestMs: Number.isFinite(source.bestMs) && source.bestMs >= 0 ? source.bestMs : null,
+      }
+    }
+  }
+  function save() {
+    if (embedded) {
+      if (hostConnected) parent.postMessage({ spellbook: 'save', data: state }, '*')
+      return
+    }
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)) }
+    catch { localStorageOK = false; $('save-notice').textContent = 'Browser storage unavailable; records last for this session only.' }
+  }
+  // Pick black or white ink for legibility on arbitrary host accent/muted colors.
+  function contrastInk(color) {
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (!ctx) return '#10171f'
+    ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1)
+    const rgb = ctx.getImageData(0, 0, 1, 1).data
+    const linear = v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4
+    const luminance = .2126 * linear(rgb[0]) + .7152 * linear(rgb[1]) + .0722 * linear(rgb[2])
+    return luminance > .179 ? '#10171f' : '#ffffff'
+  }
+  function applyTheme(theme) {
+    if (!theme || typeof theme !== 'object') return
+    const root = document.documentElement
+    for (const key of ['bg', 'surface', 'surface2', 'border', 'text', 'muted', 'accent']) {
+      if (typeof theme[key] === 'string' && CSS.supports('color', theme[key])) root.style.setProperty('--' + key, theme[key])
+    }
+    if (['light', 'dark'].includes(theme.mode)) root.dataset.mode = theme.mode
+    if (typeof theme.font === 'string' && theme.font) document.body.style.fontFamily = theme.font
+    const palette = getComputedStyle(root)
+    root.style.setProperty('--accent-ink', contrastInk(palette.getPropertyValue('--accent').trim()))
+    root.style.setProperty('--marked-ink', contrastInk(palette.getPropertyValue('--muted').trim()))
+  }
+  function finishLoading(data) {
+    clearTimeout(handshakeTimer)
+    restore(data); loaded = true; newGame()
+    for (const button of document.querySelectorAll('#levels button, #swap, #again, #reset')) button.disabled = false
+  }
+  addEventListener('message', (event) => {
+    if (!embedded || event.source !== parent || !event.data || typeof event.data !== 'object') return
+    const message = event.data
+    if (message.spellbook === 'hello') {
+      applyTheme(message.theme)
+      // Later hello messages (including theme changes) must not reset the board.
+      if (!hostConnected) { hostConnected = true; finishLoading(message.data); $('save-notice').textContent = '' }
+    } else if (message.spellbook === 'error') {
+      $('save-notice').textContent = 'Spell Book could not save records: ' + String(message.message || 'Unknown error')
+    }
+  })
+
+  // ─── Board generation and rules ────────────────────────────────────
+  function neighbors(index) {
+    const row = Math.floor(index / round.cols), col = index % round.cols
+    const result = []
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      if (!dr && !dc) continue
+      const r = row + dr, c = col + dc
+      if (r >= 0 && r < round.rows && c >= 0 && c < round.cols) result.push(r * round.cols + c)
+    }
+    return result
+  }
+  function placeMines(first) {
+    // Keep the first cell AND its neighbors mine-free; place mines only on reveal.
+    const excluded = new Set([first, ...neighbors(first)])
+    const candidates = round.tiles.map((_, i) => i).filter(i => !excluded.has(i))
+    // Partial Fisher–Yates: uniform sample without replacement.
+    for (let i = 0; i < round.mines; i++) {
+      const j = i + Math.floor(Math.random() * (candidates.length - i))
+      ;[candidates[i], candidates[j]] = [candidates[j], candidates[i]]
+      round.tiles[candidates[i]].mine = true
+    }
+    round.tiles.forEach((tile, i) => { tile.count = neighbors(i).filter(j => round.tiles[j].mine).length })
+    round.phase = 'playing'; round.started = performance.now()
+    timer = setInterval(updateClock, 200)
+    setStatus('In progress', 'Trust the numbers.', 'playing')
+  }
+  function openSafe(index) {
+    // Iterative flood fill avoids recursion on large empty regions.
+    const stack = [index]
+    while (stack.length) {
+      const i = stack.pop(), tile = round.tiles[i]
+      if (tile.open || tile.flag || tile.mine) continue
+      tile.open = true; round.revealed++
+      if (tile.count === 0) stack.push(...neighbors(i))
+    }
+  }
+  function ended() { return round.phase === 'won' || round.phase === 'lost' }
+  function openTargets(targets) {
+    // Process every requested cell before checking for a win. A wrong chord
+    // that touches a mine is a loss even if it also clears the last safe cells.
+    let hit = -1
+    for (const i of targets) {
+      const tile = round.tiles[i]
+      if (tile.open || tile.flag) continue
+      if (tile.mine) { if (hit === -1) hit = i }
+      else openSafe(i)
+    }
+    if (hit !== -1) finish(false, hit)
+    else if (round.revealed === round.tiles.length - round.mines) finish(true)
+    else render()
+  }
+  function reveal(index) {
+    const tile = round.tiles[index]
+    if (tile.flag) return
+    if (round.phase === 'ready') placeMines(index)
+    openTargets([index])
+  }
+  function flag(index) {
+    const tile = round.tiles[index]
+    if (tile.open) return
+    tile.flag = !tile.flag
+    round.flags += tile.flag ? 1 : -1
+    render()
+  }
+  function chord(index) {
+    const tile = round.tiles[index]
+    if (!tile.open || tile.count === 0) return
+    const near = neighbors(index)
+    const flags = near.filter(i => round.tiles[i].flag).length
+    // Intentionally >= rather than ===, as requested. Incorrect flags remain risky.
+    if (flags < tile.count) {
+      setStatus('In progress', `Needs ${tile.count - flags} more adjacent flag${tile.count - flags === 1 ? '' : 's'}.`, 'playing')
+      return
+    }
+    setStatus('In progress', 'Trust the numbers.', 'playing')
+    openTargets(near.filter(i => !round.tiles[i].flag && !round.tiles[i].open))
+  }
+  function interact(index, action) {
+    if (!loaded || ended() || !round.tiles[index]) return
+    // The first board action always reveals, regardless of the input mapping.
+    if (round.phase === 'ready') return reveal(index)
+    // Revealed numbers always chord, independently of the mouse mapping.
+    if (round.tiles[index].open) return chord(index)
+    if (action === 'flag') flag(index)
+    else reveal(index)
+  }
+  function finish(won, hit = -1) {
+    if (ended()) return
+    round.elapsed = performance.now() - round.started
+    clearInterval(timer); timer = null
+    round.phase = won ? 'won' : 'lost'; round.hit = hit
+    const record = state.byLevel[state.level]
+    if (won) {
+      record.wins++
+      const best = record.bestMs === null || round.elapsed < record.bestMs
+      if (best) record.bestMs = Math.round(round.elapsed)
+      round.tiles.forEach(tile => { if (tile.mine) tile.flag = true })
+      round.flags = round.mines
+      setStatus('Field cleared!', best ? 'New personal best!' : 'Every safe tile revealed.', 'won')
+    } else {
+      record.losses++
+      setStatus('Mine hit.', 'New game to try again.', 'lost')
+    }
+    save(); updateClock(); render(); renderRecords()
+  }
+  function newGame() {
+    clearInterval(timer); timer = null; disarmReset()
+    const config = LEVELS[state.level]
+    round = { ...config, phase: 'ready', flags: 0, revealed: 0, started: 0, elapsed: 0, hit: -1,
+      tiles: Array.from({ length: config.rows * config.cols }, () => ({ mine: false, count: 0, open: false, flag: false })) }
+    focusIndex = Math.floor(config.rows / 2) * config.cols + Math.floor(config.cols / 2)
+    document.querySelector('.game').style.setProperty('--game-width', ({ easy: '680px', normal: '860px', hard: '1136px' })[state.level])
+    board.style.setProperty('--cols', config.cols)
+    board.setAttribute('aria-label', `${config.name}: ${config.rows} rows, ${config.cols} columns, ${config.mines} mines`)
+    board.replaceChildren(); cells = []
+    const fragment = document.createDocumentFragment()
+    round.tiles.forEach((_, index) => {
+      const cell = document.createElement('button')
+      cell.type = 'button'; cell.className = 'cell covered'; cell.dataset.index = index
+      cell.tabIndex = index === focusIndex ? 0 : -1
+      fragment.append(cell); cells.push(cell)
+    })
+    board.append(fragment)
+    $('board-scroll').scrollLeft = 0
+    setStatus('Ready to play', 'Either mouse button starts with a safe reveal.', 'ready')
+    $('configuration').textContent = `${config.cols} × ${config.rows}  ·  ${config.mines} mines`
+    renderControls(); render(); updateClock(); renderRecords(); fitBoard()
+  }
+
+  // ─── Rendering ──────────────────────────────────────────────────────
+  function setStatus(title, detail, phase) {
+    $('status-title').textContent = title; $('status-detail').textContent = detail; $('status').dataset.state = phase
+  }
+  function displayTime(ms, decimals = false) {
+    const sec = Math.max(0, Math.floor(ms / 1000))
+    return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}${decimals ? '.' + Math.floor(ms % 1000 / 100) : ''}`
+  }
+  function updateClock() {
+    if (!round) return
+    const elapsed = round.phase === 'playing' ? performance.now() - round.started : round.elapsed
+    $('time').textContent = displayTime(elapsed, ended())
+  }
+  function visualState(tile, index) {
+    if (round.phase === 'lost') {
+      if (index === round.hit) return 'exploded'
+      if (tile.flag && !tile.mine) return 'wrong'
+      if (tile.mine) return tile.flag ? 'won-mine' : 'mine'
+    }
+    if (round.phase === 'won' && tile.mine) return 'won-mine'
+    return tile.open ? 'open' : tile.flag ? 'flagged' : 'covered'
+  }
+  function render() {
+    const visuals = round.tiles.map(visualState)
+    // Join by fill region, not by icon: a mine on a lost board still belongs
+    // to the unrevealed accent-colored region.
+    const groups = visuals.map(kind => kind === 'mine' ? 'covered' : kind)
+    board.classList.toggle('finished', ended())
+    cells.forEach((cell, index) => {
+      const tile = round.tiles[index], kind = visuals[index], col = index % round.cols
+      const joins = []
+      const group = groups[index]
+      if (['covered', 'flagged', 'won-mine'].includes(group)) {
+        if (groups[index - round.cols] === group) joins.push('join-t')
+        if (groups[index + round.cols] === group) joins.push('join-b')
+        if (col > 0 && groups[index - 1] === group) joins.push('join-l')
+        if (col < round.cols - 1 && groups[index + 1] === group) joins.push('join-r')
+      }
+      cell.className = ['cell', kind, ...joins].join(' ')
+      const number = kind === 'open' ? tile.count : null
+      if (number !== null) cell.dataset.number = number
+      else delete cell.dataset.number
+      const key = kind + ':' + number
+      if (cell.dataset.visual !== key) {
+        cell.dataset.visual = key
+        if (kind === 'flagged') cell.innerHTML = flagSvg
+        else if (['mine', 'won-mine', 'exploded'].includes(kind)) cell.innerHTML = mineSvg
+        else if (kind === 'wrong') cell.innerHTML = wrongSvg
+        else if (number) { const span = document.createElement('span'); span.textContent = number; cell.replaceChildren(span) }
+        else cell.replaceChildren()
+      }
+      const label = kind === 'open' ? (number ? `${number} adjacent mines` : 'empty, revealed') :
+        kind === 'covered' ? 'covered' : kind === 'flagged' ? 'flagged' : kind === 'wrong' ? 'incorrect flag' : kind === 'exploded' ? 'detonated mine' : 'mine'
+      cell.setAttribute('aria-label', `Row ${Math.floor(index / round.cols) + 1}, column ${col + 1}: ${label}`)
+    })
+    $('remaining').textContent = round.mines - round.flags
+    const safeCount = round.tiles.length - round.mines, percent = Math.floor(100 * round.revealed / safeCount)
+    $('cleared').textContent = `${round.revealed} / ${safeCount} cleared`
+    $('percent').textContent = `${percent}% cleared`
+    $('progress').setAttribute('aria-valuenow', percent); $('progress').dataset.state = round.phase
+    $('progress-fill').style.width = `${100 * round.revealed / safeCount}%`
+  }
+  function renderControls() {
+    document.querySelectorAll('#levels button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.level === state.level)))
+    $('swap').setAttribute('aria-pressed', String(state.swapped))
+    $('mapping').innerHTML = `<strong>Left:</strong> ${state.swapped ? 'Flag' : 'Reveal'} &nbsp;·&nbsp; <strong>Right:</strong> ${state.swapped ? 'Reveal' : 'Flag'}`
+  }
+  function renderRecords() {
+    const record = state.byLevel[state.level], total = record.wins + record.losses
+    $('records-title').textContent = `${LEVELS[state.level].name} records`
+    $('best').textContent = record.bestMs === null ? '—' : displayTime(record.bestMs, true)
+    $('wins').textContent = record.wins; $('losses').textContent = record.losses
+    $('rate').textContent = total ? `${Math.round(record.wins / total * 100)}%` : '—'
+  }
+  function fitBoard() {
+    if (!round) return
+    const scroll = $('board-scroll'), style = getComputedStyle(scroll)
+    const available = scroll.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    if (available <= 0) return // The Spell Book tab may temporarily be hidden.
+    const widthFit = Math.floor(available / round.cols)
+    const chromeHeight = document.querySelector('.game').offsetHeight - board.offsetHeight
+    const heightFit = Math.floor((window.innerHeight - chromeHeight - 2) / round.rows)
+    // Keep tiles usable on small screens; the board can scroll instead of shrinking further.
+    const minimum = matchMedia('(pointer: coarse)').matches ? 34 : 25
+    const size = Math.max(minimum, Math.min(53, widthFit, Math.max(minimum, heightFit)))
+    board.style.setProperty('--tile', `${size}px`)
+  }
+  if ('ResizeObserver' in window) new ResizeObserver(fitBoard).observe($('board-scroll'))
+  addEventListener('resize', fitBoard)
+
+  // ─── Input and settings ──────────────────────────────────────────────
+  function indexFrom(event) {
+    const cell = event.target.closest('.cell')
+    return cell && board.contains(cell) ? Number(cell.dataset.index) : -1
+  }
+  function focusCell(index, moveFocus = true) {
+    if (cells[focusIndex]) cells[focusIndex].tabIndex = -1
+    focusIndex = index; cells[index].tabIndex = 0
+    if (moveFocus) cells[index].focus({ preventScroll: false })
+  }
+  board.addEventListener('focusin', event => { const i = indexFrom(event); if (i >= 0) focusCell(i, false) })
+  board.addEventListener('click', event => {
+    const i = indexFrom(event); if (i < 0) return
+    // Keyboard-generated button clicks reveal, regardless of swapped mouse buttons.
+    interact(i, !event.detail || !state.swapped ? 'reveal' : 'flag')
+  })
+  board.addEventListener('contextmenu', event => {
+    event.preventDefault(); const i = indexFrom(event); if (i < 0) return
+    interact(i, state.swapped ? 'reveal' : 'flag')
+  })
+  function swapClicks() { if (!loaded) return; state.swapped = !state.swapped; renderControls(); save() }
+  $('swap').addEventListener('click', swapClicks)
+  $('again').addEventListener('click', () => { if (loaded) newGame() })
+  $('levels').addEventListener('click', event => {
+    const button = event.target.closest('[data-level]')
+    if (!loaded || !button || button.dataset.level === state.level) return
+    state.level = button.dataset.level; newGame(); save()
+  })
+  function disarmReset() { clearTimeout(resetTimer); resetTimer = null; $('reset').textContent = 'Reset scores' }
+  $('reset').addEventListener('click', () => {
+    if (!loaded) return
+    if (resetTimer !== null) {
+      disarmReset(); state.byLevel[state.level] = emptyStats(); renderRecords(); save(); return
+    }
+    // Native confirm dialogs are blocked by Spell Book's sandbox.
+    $('reset').textContent = `Click again to reset ${LEVELS[state.level].name}`
+    resetTimer = setTimeout(disarmReset, 3500)
+  })
+  document.addEventListener('keydown', event => {
+    if (!loaded || event.altKey || event.ctrlKey || event.metaKey || event.repeat) return
+    const key = event.key.toLowerCase()
+    if (key === 'n') { event.preventDefault(); newGame(); focusCell(focusIndex); return }
+    if (key === 's') { event.preventDefault(); swapClicks(); return }
+    const i = indexFrom(event)
+    if (i < 0) return
+    if (key === 'f') { event.preventDefault(); interact(i, 'flag'); return }
+    if (key === 'enter' || key === ' ') { event.preventDefault(); interact(i, 'reveal'); return }
+    const row = Math.floor(i / round.cols), col = i % round.cols
+    let next = i
+    if (key === 'arrowleft' && col > 0) next--
+    else if (key === 'arrowright' && col < round.cols - 1) next++
+    else if (key === 'arrowup' && row > 0) next -= round.cols
+    else if (key === 'arrowdown' && row < round.rows - 1) next += round.cols
+    if (key.startsWith('arrow')) { event.preventDefault(); focusCell(next) }
+  })
+
+  // ─── Start ──────────────────────────────────────────────────────────
+  if (embedded) {
+    newGame()
+    for (const button of document.querySelectorAll('#levels button, #swap, #again, #reset')) button.disabled = true
+    setStatus('Loading records…', 'Connecting to Spell Book.', 'ready')
+    parent.postMessage({ spellbook: 'load' }, '*')
+    // Also usable in a generic iframe with no Spell Book host.
+    handshakeTimer = setTimeout(() => {
+      if (!loaded) { finishLoading(null); $('save-notice').textContent = 'No Spell Book storage connection; records may not persist.' }
+    }, 1500)
+  } else {
+    try { restore(JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')) }
+    catch { localStorageOK = false }
+    newGame()
+    if (!localStorageOK) $('save-notice').textContent = 'Browser storage unavailable; records may not persist.'
+  }
+})()
+</script>
+</body>
+</html>

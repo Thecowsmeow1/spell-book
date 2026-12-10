@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pyramid Solitaire</title>
+<!-- Spell Book game: standalone Pyramid Solitaire; no network dependencies. -->
+<style>
+  :root { color-scheme:dark; --bg:#10171f;--surface:#1b2530;--surface2:#263341;--border:#394651;--text:#e6edf3;--muted:#8998a9;--accent:#3aa7c9;--accent-ink:#10171f;--suit-accent:var(--accent);--font:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  :root[data-mode="light"] { color-scheme:light; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html,body { width:100%;height:100%;overflow:hidden; }
+  body { margin:0;background:var(--bg);color:var(--text);font:14px/1.45 var(--font); }
+  button,input { font:inherit;color:inherit; }
+  button { cursor:pointer; }
+  button:disabled { cursor:default; }
+  button:focus-visible,summary:focus-visible,input:focus-visible { outline:2px solid var(--accent);outline-offset:3px; }
+  .game { width:min(100%,1050px);height:100vh;height:100dvh;margin:auto;padding:16px clamp(12px,3vw,28px) 12px;display:flex;flex-direction:column; }
+  .header,.hud,.footer { flex:none; }
+  .header { display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:12px; }
+  .brand { display:flex;align-items:center;gap:12px; }
+  .brand-icon { width:42px;height:42px;display:grid;place-items:center;border-radius:11px;background:var(--surface);color:var(--accent); }
+  .brand-icon svg { width:27px;height:27px; }
+  h1 { margin:0;font-size:1.35rem;letter-spacing:-.025em;line-height:1.2;font-weight:650; }
+  .subtitle { margin:3px 0 0;color:var(--muted);font-size:.8rem; }
+  .subtitle button { color:var(--muted);background:transparent;border:0;padding:0;text-decoration:underline dotted;text-underline-offset:3px; }
+  .subtitle button:hover { color:var(--accent); }
+  .actions { display:flex;align-items:center;flex-wrap:wrap;gap:7px; }
+  .control { background:var(--surface);border:1px solid var(--border);padding:8px 12px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;font-weight:550;font-size:.82rem; }
+  .control:hover:not(:disabled) { border-color:var(--accent); }
+  .control:disabled { opacity:.4; }
+  .primary { background:var(--accent);border-color:var(--accent);color:var(--accent-ink); }
+  .mode { display:inline-flex;padding:3px;border:1px solid var(--border);border-radius:8px;background:var(--surface);gap:2px; }
+  .mode button { border:0;background:transparent;padding:5px 10px;border-radius:5px;color:var(--muted);font-size:.8rem;font-weight:600; }
+  .mode button[aria-pressed="true"] { background:var(--accent);color:var(--accent-ink); }
+  .hud { border:1px solid var(--border);background:var(--surface);border-radius:10px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px; }
+  .metric { padding:10px 13px;min-width:0; }
+  .metric+.metric { border-left:1px solid var(--border); }
+  .label { display:block;color:var(--muted);font-size:.67rem;font-weight:650;letter-spacing:.08em;text-transform:uppercase; }
+  .value { display:block;font-size:1.22rem;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.5; }
+  .value small { color:var(--muted);font-size:.76rem;font-weight:500; }
+  .progress { height:3px;border-radius:2px;background:var(--border);overflow:hidden;margin-top:2px; }
+  .progress>span { display:block;height:100%;width:0;background:var(--accent);transition:width .18s; }
+  .board-shell { flex:1;min-height:0;min-width:0;position:relative;overflow:hidden;display:grid;place-items:center; }
+  #board { position:relative;width:1px;height:1px;--cw:90px;--ch:124px;--radius:8px;user-select:none;-webkit-user-select:none;touch-action:manipulation; }
+  .card,.slot { position:absolute;width:var(--cw);height:var(--ch);border-radius:var(--radius); }
+  .slot { display:grid;place-items:center;border:1px solid var(--border);background:color-mix(in srgb,var(--surface) 24%,transparent);color:var(--muted); }
+  .slot svg { width:32%;height:32%;opacity:.65; }
+  .card { display:block;border:1px solid var(--border);background:var(--surface2);color:var(--text);text-align:left;overflow:hidden;padding:0;box-shadow:0 2px 4px #0002;touch-action:none; }
+  .card.red { color:var(--suit-accent); }
+  .card.available { cursor:pointer; }
+  .card.available:hover { border-color:var(--accent); }
+  .card.blocked { cursor:default; }
+  .card.back { background:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 75%,var(--bg));color:var(--accent-ink);box-shadow:none; }
+  .back-count { position:absolute;inset:0;display:grid;place-items:center;font-size:clamp(10px,calc(var(--cw)*.23),23px);font-weight:650;font-variant-numeric:tabular-nums; }
+  .corner { position:absolute;top:5%;left:8%;right:8%;display:flex;align-items:center;justify-content:space-between;font-size:clamp(8px,calc(var(--cw)*.22),24px);font-weight:650;line-height:1.1; }
+  .corner svg { width:.72em;height:.72em; }
+  .center-suit { position:absolute;top:42%;left:50%;transform:translate(-50%,-5%);width:44%;height:44%; }
+  .center-suit svg { width:100%;height:100%; }
+  .card.selected { outline:2px solid var(--accent);outline-offset:-3px;background:color-mix(in srgb,var(--surface2) 75%,var(--accent)); }
+  .card.hinted,.slot.hinted,.card.stock-hinted { outline:2px solid var(--accent);outline-offset:2px; }
+  .slot.stock-action { cursor:pointer; }
+  .slot.stock-action:hover { border-color:var(--accent);color:var(--accent); }
+  .pile-fade { opacity:.72; }
+  .win-message { position:absolute;z-index:40;left:50%;top:50%;transform:translate(-50%,-50%);padding:18px 28px;border:1px solid var(--accent);border-radius:12px;background:var(--surface);box-shadow:0 16px 50px #0008;text-align:center;pointer-events:none; }
+  .win-message b { display:block;font-size:1.4rem;color:var(--accent); }
+  .win-message span { color:var(--muted); }
+  .footer { position:relative;margin-top:10px;border-top:1px solid var(--border);padding-top:7px;color:var(--muted); }
+  .status { height:2.8em;overflow:hidden;color:var(--text);font-size:.82rem;line-height:1.4; }
+  .status.won { color:var(--suit-accent);font-weight:650; }
+  .footer-row { min-height:30px;display:flex;justify-content:space-between;align-items:center;gap:8px; }
+  details { font-size:.8rem; }
+  summary { cursor:pointer;color:var(--text); }
+  .help-content { position:absolute;z-index:80;bottom:100%;left:0;right:0;max-height:min(60vh,330px);overflow:auto;padding:10px 14px;border:1px solid var(--border);border-radius:9px;background:var(--surface);box-shadow:0 8px 24px #0005; }
+  .help-content p { max-width:850px;margin:7px 0; }
+  .records { margin-top:6px;padding:7px 10px;border:1px solid var(--border);border-radius:9px;background:var(--surface); }
+  .records-head { display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:5px; }
+  .records-head strong::before { content:"▸ ";color:var(--muted); }
+  .records[open] .records-head strong::before { content:"▾ "; }
+  .records:not([open]) .records-head { margin-bottom:0; }
+  .records-head strong { color:var(--text);font-weight:600; }
+  .record-grid { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px; }
+  .record-grid b { display:block;color:var(--text);font-size:.95rem;font-variant-numeric:tabular-nums; }
+  .record-grid .label { letter-spacing:.03em; }
+  #notice { margin:6px 0 0;font-size:.75rem; }
+  #notice:empty { display:none; }
+  dialog { color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:22px;max-width:min(380px,90vw); }
+  dialog::backdrop { background:#0009; }
+  dialog h2 { margin:0 0 8px;font-size:1.15rem; }
+  dialog p { color:var(--muted);margin:0 0 16px; }
+  dialog .actions { justify-content:flex-end; }
+  #deal-form { display:grid;gap:12px; }
+  #seed-input { width:100%;border:1px solid var(--border);border-radius:7px;background:var(--bg);padding:9px; }
+  @media(max-width:650px) { .game { padding-inline:8px; } .header { gap:8px; } .control { padding:6px 9px; } .brand-icon { width:34px;height:34px; } .brand-icon svg { width:22px;height:22px; } .hud { margin-bottom:8px; } .metric { padding:7px; } .value { font-size:1rem; } .label { font-size:.6rem; } .record-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media(max-height:600px) { .game { padding-top:7px;padding-bottom:6px; } .header { margin-bottom:7px;gap:6px; } .brand-icon { width:32px;height:32px; } .subtitle { display:none; } .control { padding:5px 8px; } .hud { margin-bottom:7px; } .metric { padding:5px 9px; } .footer { margin-top:6px;padding-top:4px; } .records { padding:5px 8px;margin-top:3px; } .records-panel { position:absolute;z-index:20;bottom:calc(100% + 4px);left:0;right:0;padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:9px;box-shadow:0 8px 24px #0005; } }
+  @media(prefers-reduced-motion:reduce) { * { transition:none !important; } }
+</style>
+</head>
+<body>
+<main class="game">
+  <header class="header">
+    <div class="brand"><div id="brand" class="brand-icon" aria-hidden="true"></div><div><h1>Pyramid</h1><p class="subtitle">Pyramid Solitaire · <button id="deal-code" title="Replay or choose a numbered deal">Deal #…</button></p></div></div>
+    <div class="actions" aria-label="Game controls">
+      <div class="mode" aria-label="Stock passes"><button id="mode-1" aria-pressed="true" title="One pass through the stock">1 Pass</button><button id="mode-3" aria-pressed="false" title="Three passes through the stock">3 Pass</button></div>
+      <button class="control" id="undo" title="Undo (U)">↶ Undo</button>
+      <button class="control" id="hint" title="Show a matching pair (H)">Hint</button>
+      <button class="control primary" id="new" title="New deal (N)">New game</button>
+    </div>
+  </header>
+  <section class="hud" aria-label="Game statistics">
+    <div class="metric"><span class="label">Time</span><span id="time" class="value">0:00</span></div>
+    <div class="metric"><span class="label">Moves</span><span id="moves" class="value">0</span></div>
+    <div class="metric"><span class="label">Score</span><span id="score" class="value">0</span></div>
+    <div class="metric"><span class="label">Pyramid</span><span class="value"><span id="placed">0</span><small> / 28</small></span><div class="progress" aria-hidden="true"><span id="progress"></span></div></div>
+  </section>
+  <section class="board-shell" aria-label="Pyramid solitaire playing area"><div id="board" aria-label="Seven rows of cards, stock and waste" role="group"></div></section>
+  <footer class="footer">
+    <div id="status" class="status" role="status" aria-live="polite">Loading…</div>
+    <div class="footer-row"><details id="help"><summary>How to play</summary><div class="help-content"><p><b>Goal:</b> Clear all 28 cards from the pyramid. Select two available cards whose values total <b>13</b> (A=1, J=11, Q=12). A King is worth 13 and can be removed on its own.</p><p>A pyramid card is available only when both cards overlapping its lower corners are gone. You can pair two uncovered pyramid cards, or one uncovered pyramid card with the <b>top waste card</b>. Click the face-down stock to draw one card to waste. When the stock runs out, clicking its empty slot redeals the waste if passes remain.</p><p><b>1 Pass:</b> work through the stock once. <b>3 Pass:</b> the original stock pass plus two redeals. A pass counts each full stock traversal. The goal is clearing the pyramid; unused stock and waste cards do not need to be removed.</p><p><b>Controls:</b> click or tap cards to match; you can also drag one available card onto another. Tab + Enter/Space operates cards by keyboard. D draws/redeals, U undoes, H hints, N starts a new game, Esc clears selection. Click the deal number to replay a deal. Scoring: +10 per pyramid card removed, +5 per waste card removed, +200 for clearing the pyramid. Records are kept separately for each pass mode.</p></div></details></div>
+    <details class="records" id="records" open><summary class="records-head"><strong>Personal records</strong><span class="label" id="record-mode">1 Pass · Saved locally</span></summary><div class="records-panel"><div class="record-grid">
+      <div><span class="label">Wins / played</span><b id="wins">0 / 0</b></div><div><span class="label">Win rate</span><b id="rate">—</b></div><div><span class="label">Best time</span><b id="best-time">—</b></div><div><span class="label">High score</span><b id="best-score">—</b></div>
+    </div><p id="notice" role="status"></p></div></details>
+  </footer>
+</main>
+<dialog id="confirm"><h2>Start a new game?</h2><p>The current deal will be left unfinished. Personal records are kept.</p><div class="actions"><button class="control" id="confirm-no">Cancel</button><button class="control primary" id="confirm-yes">New game</button></div></dialog>
+<dialog id="deal-dialog"><h2>Choose a deal</h2><p>Enter a number from 1 to 999999999 to replay an identical shuffled deal in the selected mode.</p><form id="deal-form"><label for="seed-input" class="label">Deal number</label><input id="seed-input" type="number" min="1" max="999999999" step="1" required><div class="actions"><button type="button" class="control" id="seed-cancel">Cancel</button><button type="submit" class="control primary">Play deal</button></div></form></dialog>
+<script>
+'use strict';
+(() => {
+  // Cards: 0..51 (suit * 13 + rank - 1); suits spades/hearts/clubs/diamonds.
+  // Board: pyramid row r occupies index r*(r+1)/2 ... +r. A card's children are
+  // indexes (r+1)*(r+2)/2+c and +c+1, and both must be removed to expose it.
+  const SUITS=['spades','hearts','clubs','diamonds'];
+  const RANKS=['A','2','3','4','5','6','7','8','9','10','J','Q','K'];
+  const PATHS=[
+    'M16 2C12 8 3 12 3 19a7 7 0 0 0 12 5c0 3-2 5-5 6h12c-3-1-5-3-5-6a7 7 0 0 0 12-5C29 12 20 8 16 2Z',
+    'M16 29 4 17C-4 8 8-1 16 8 24-1 36 8 28 17Z',
+    'M16 2a7 7 0 0 1 6 11 7.5 7.5 0 1 1-5 12c1 3 2 4 5 5H10c3-1 4-2 5-5a7.5 7.5 0 1 1-5-12A7 7 0 0 1 16 2Z',
+    'M16 1 29 16 16 31 3 16Z'
+  ];
+  const $=id=>document.getElementById(id);
+  const icon=s=>`<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="${PATHS[s]}"/></svg>`;
+  const suit=id=>Math.floor(id/13), rank=id=>id%13+1;
+  const isRed=id=>suit(id)%2===1;
+  const cardName=id=>`${RANKS[rank(id)-1]} of ${SUITS[suit(id)]}`;
+  const last=a=>a[a.length-1];
+  const copy=x=>JSON.parse(JSON.stringify(x));
+  const embedded=window.parent!==window;
+  const LOCAL_KEY='spellbook_pyramid_v1';
+  const MAX_SEED=999999999;
+  const emptyStats=()=>({wins:0,played:0,bestMs:null,highScore:null});
+  let stats={'1':emptyStats(),'3':emptyStats()};
+  let game=null,history=[],selection=null,hints=[],ready=false,hostConnected=false,handshake=null;
+  let timerStart=null,pendingNew=null,drag=null,ignoreClick=false;
+  let statusText='';
+  $('brand').innerHTML='<svg aria-hidden="true" viewBox="0 0 32 32" fill="none"><path d="M16 3 29 26H3L16 3Z" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/><path d="M16 11 22 23H10l6-12Z" fill="currentColor" opacity=".65"/></svg>';
+
+  function randomSeed(){
+    if(crypto&&crypto.getRandomValues){ const b=new Uint32Array(1);crypto.getRandomValues(b);return b[0]%MAX_SEED+1; }
+    return Math.floor(Math.random()*MAX_SEED)+1;
+  }
+  function rand(seed){ let s=seed>>>0;return ()=>{s=(s+0x6d2b79f5)|0;let t=Math.imul(s^(s>>>15),1|s);t^=t+Math.imul(t^(t>>>7),61|t);return((t^(t>>>14))>>>0)/4294967296;}; }
+  function shuffled(seed){const cards=Array.from({length:52},(_,i)=>i),next=rand(seed);for(let i=51;i>0;i--){const j=Math.floor(next()*(i+1));[cards[i],cards[j]]=[cards[j],cards[i]];}return cards;}
+  function stateFor(seed,passes){const cards=shuffled(seed);return {seed,passes,pyramid:cards.slice(0,28),removed:Array(28).fill(false),stock:cards.slice(28),waste:[],discard:[],redeals:0,moves:0,score:0,elapsed:0,started:false,won:false};}
+  function rowOf(index){return Math.floor((Math.sqrt(8*index+1)-1)/2);}
+  function exposed(index){if(game.removed[index])return false;const r=rowOf(index);if(r===6)return true;const col=index-r*(r+1)/2,base=(r+1)*(r+2)/2;return game.removed[base+col]&&game.removed[base+col+1];}
+  function sources(){const a=[];for(let i=0;i<28;i++)if(exposed(i))a.push({type:'p',index:i});if(game.waste.length)a.push({type:'w'});return a;}
+  const same=(a,b)=>!!a&&!!b&&a.type===b.type&&(a.type==='w'||a.index===b.index);
+  function idFor(src){return src?.type==='w'?last(game.waste):src?.type==='p'?game.pyramid[src.index]:null;}
+  function available(src){return !!src&&(src.type==='w'?game.waste.length>0:src.type==='p'&&Number.isInteger(src.index)&&src.index>=0&&src.index<28&&exposed(src.index));}
+  function matches(a,b){return available(a)&&available(b)&&!same(a,b)&&rank(idFor(a))+rank(idFor(b))===13;}
+  function foundPair(){const src=sources();for(const a of src)if(rank(idFor(a))===13)return[a];for(let i=0;i<src.length;i++)for(let j=i+1;j<src.length;j++)if(matches(src[i],src[j]))return[src[i],src[j]];return null;}
+  function canDraw(){return game.stock.length>0||canRedeal();}
+  function canRedeal(){return game.stock.length===0&&game.waste.length>0&&game.redeals<game.passes-1;}
+  function stuck(){return !game.won&&!canDraw()&&!foundPair();}
+  function timeNow(){return game?game.elapsed+(timerStart===null?0:performance.now()-timerStart):0;}
+  function clock(ms){const s=Math.floor(ms/1000);return`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;}
+  function progress(){return game.removed.reduce((n,x)=>n+(x?1:0),0);}
+  function setStatus(value,win=false){statusText=value;const el=$('status');el.textContent=value;el.classList.toggle('won',win);}
+  function beginMove(){ if(!game.started){game.started=true;stats[game.passes].played++;}if(timerStart===null&&!game.won)timerStart=performance.now(); }
+  function snapshot(){game.elapsed=timeNow();timerStart=game.started&&!game.won?performance.now():null;history.push(copy(game));if(history.length>75)history.shift();}
+  function afterMove(msg){selection=null;hints=[];if(progress()===28&&!game.won){game.won=true;game.score+=200;game.elapsed=timeNow();timerStart=null;stats[game.passes].wins++;const record=stats[game.passes];record.played=Math.max(record.played,record.wins);record.bestMs=record.bestMs===null?game.elapsed:Math.min(record.bestMs,game.elapsed);record.highScore=record.highScore===null?game.score:Math.max(record.highScore,game.score);msg=`Pyramid cleared! +200 bonus · ${clock(game.elapsed)} · ${game.moves} moves.`; }else if(stuck())msg='No available pairs and no stock passes left. Undo or start a new deal.';setStatus(msg,game.won);render();save();}
+  function removeSource(src){const id=idFor(src);if(src.type==='p')game.removed[src.index]=true;else game.waste.pop();game.discard.push(id);game.score+=src.type==='p'?10:5;}
+  function removeCards(a,b=null){if(game.won||!available(a)||!(b?matches(a,b):rank(idFor(a))===13))return false;const names=b?`${cardName(idFor(a))} + ${cardName(idFor(b))}`:cardName(idFor(a));snapshot();beginMove();removeSource(a);if(b)removeSource(b);game.moves++;afterMove(`${names} cleared.${game.stock.length?' Click the deck to draw.':''}`);return true;}
+  function draw(){if(!ready||game.won)return;if(!canDraw()){setStatus('No stock passes left. Find an exposed pair, or undo.');return;}snapshot();beginMove();selection=null;hints=[];if(game.stock.length){game.waste.push(game.stock.pop());game.moves++;afterMove(`Drew ${cardName(last(game.waste))}. ${game.stock.length} cards remain in stock.`);}else{game.stock=game.waste.reverse();game.waste=[];game.redeals++;game.moves++;afterMove(`Stock recycled. Pass ${game.redeals+1} of ${game.passes}.`);}}
+  function choose(src){if(!ready||game.won||!available(src))return;hints=[];if(rank(idFor(src))===13){removeCards(src);return;}if(selection&&same(selection,src)){selection=null;setStatus('Selection cleared.');paint();return;}if(selection&&matches(selection,src)){removeCards(selection,src);return;}selection=src;setStatus(`${cardName(idFor(src))} selected. Find a ${RANKS[12-rank(idFor(src))]}.`);paint();}
+  function undo(){if(!history.length)return;const elapsed=timeNow();game=history.pop();game.elapsed=elapsed;timerStart=game.started?performance.now():null;selection=null;hints=[];setStatus('Move undone.');render();save();}
+  function hint(){if(!ready||game.won)return;hints=[];const pair=foundPair();if(pair){hints=pair;setStatus(pair.length===1?`King available: ${cardName(idFor(pair[0]))}.`:`Try ${cardName(idFor(pair[0]))} + ${cardName(idFor(pair[1]))}.`);}else if(canDraw()){hints=[{type:'stock'}];setStatus(game.stock.length?'No available pairs. Draw from the stock.':'No pairs. Recycle the stock for another pass.');}else setStatus('No moves left. Use Undo or New game.');paint();}
+  function startGame(seed=randomSeed(),passes=(game?.passes||1)){game=stateFor(seed,passes);history=[];selection=null;hints=[];timerStart=null;setStatus('Pair exposed cards totaling 13. Kings clear alone.');render();save();}
+  function requestNew(seed=randomSeed(),passes=game.passes){pendingNew={seed,passes};if(game.started&&!game.won&&!stuck())$('confirm').showModal();else confirmNew();}
+  function confirmNew(){if(!pendingNew)return;startGame(pendingNew.seed,pendingNew.passes);pendingNew=null;if($('confirm').open)$('confirm').close();}
+
+  // Each card is a native button: clicking, keyboard activation and pointer dragging.
+  function makeCard(id,src,enabled=true){const el=document.createElement('button');el.type='button';el.className=`card ${isRed(id)?'red':''} ${enabled?'available':'blocked'}`;el.setAttribute('aria-label',`${cardName(id)}${enabled?'':', blocked'}`);el.disabled=!enabled;el.dataset.type=src.type;if(src.type==='p')el.dataset.index=src.index;el.innerHTML=`<span class="corner"><span>${RANKS[rank(id)-1]}</span>${icon(suit(id))}</span><span class="center-suit">${icon(suit(id))}</span>`;return el;}
+  const board=$('board');
+  const shell=document.querySelector('.board-shell');
+  let geom={cw:90,ch:124,stepX:98,stepY:45,width:680,height:400};
+  function fitBoard(){if(!game||!shell.clientWidth||!shell.clientHeight)return;const w=shell.clientWidth-2,h=shell.clientHeight-2;const cw=Math.max(12,Math.min(114,w/7.55,h/(1.38*(1+6*.38))));const ch=cw*1.38,gap=Math.max(1.5,Math.min(10,cw*.09));const stepX=cw+gap;const stepY=Math.max(1,Math.min(ch*.385,(h-ch)/6));const width=7*cw+6*gap,height=ch+stepY*6;geom={cw,ch,stepX,stepY,width,height};board.style.width=`${width}px`;board.style.height=`${height}px`;board.style.setProperty('--cw',`${cw}px`);board.style.setProperty('--ch',`${ch}px`);board.style.setProperty('--radius',`${Math.max(3,Math.min(9,cw*.075))}px`);const waste=board.querySelector('[data-type="w"],[data-type="waste-empty"]');if(waste)waste.style.left=`${stepX}px`;for(const el of board.querySelectorAll('[data-position]')){const i=Number(el.dataset.position),r=rowOf(i),col=i-r*(r+1)/2;el.style.left=`${((6-r)/2+col)*stepX}px`;el.style.top=`${r*stepY}px`;}}
+  new ResizeObserver(fitBoard).observe(shell);
+  const compact=matchMedia('(max-height:600px)');
+  function adaptRecords(){$('records').open=!compact.matches;}
+  compact.addEventListener('change',adaptRecords);adaptRecords();
+  function renderBoard(){board.replaceChildren();const stock=document.createElement('button');stock.type='button';stock.style.left='0px';stock.style.top='0px';stock.dataset.type='stock';stock.title=game.stock.length?'Draw next card (D)':canRedeal()?'Recycle waste (D)':'No stock passes remaining';stock.setAttribute('aria-label',stock.title);if(game.stock.length){stock.className='card back';stock.innerHTML=`<span class="back-count">${game.stock.length}</span>`;}else{stock.className=`slot ${canRedeal()?'stock-action':'pile-fade'}`;stock.innerHTML=canRedeal()?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2-5M4 3v5h5"/></svg>':'';stock.disabled=!canRedeal();}board.append(stock);
+    if(game.waste.length){const waste=makeCard(last(game.waste),{type:'w'});waste.title='Top waste card';waste.style.left=`${geom.stepX}px`;waste.style.top='0px';board.append(waste);}else{const empty=document.createElement('div');empty.className='slot pile-fade';empty.dataset.type='waste-empty';empty.style.left=`${geom.stepX}px`;empty.style.top='0px';empty.setAttribute('aria-label','Waste pile empty');board.append(empty);}
+    for(let i=0;i<28;i++){if(game.removed[i])continue;const el=makeCard(game.pyramid[i],{type:'p',index:i},exposed(i));el.dataset.position=i;const r=rowOf(i);el.style.left=`${((6-r)/2+(i-r*(r+1)/2))*geom.stepX}px`;el.style.top=`${r*geom.stepY}px`;el.style.zIndex=String(r+1);board.append(el);}
+    if(game.won){const win=document.createElement('div');win.className='win-message';win.innerHTML=`<b>Pyramid cleared!</b><span>${clock(game.elapsed)} · ${game.moves} moves</span>`;board.append(win);}
+    fitBoard();paint();}
+  function paint(){for(const el of board.querySelectorAll('.card,.slot')){const src=sourceFrom(el);el.classList.toggle('selected',!!src&&same(src,selection));el.classList.toggle('hinted',!!src&&hints.some(x=>same(x,src)));el.classList.toggle('stock-hinted',el.dataset.type==='stock'&&hints.some(x=>x.type==='stock'));}}
+  function render(){if(!game)return;renderBoard();$('time').textContent=clock(timeNow());$('moves').textContent=game.moves;$('score').textContent=game.score;$('placed').textContent=progress();$('progress').style.width=`${100*progress()/28}%`;$('undo').disabled=!history.length||game.won;$('hint').disabled=game.won;$('mode-1').setAttribute('aria-pressed',game.passes===1);$('mode-3').setAttribute('aria-pressed',game.passes===3);$('deal-code').textContent=`Deal #${game.seed}`;const rec=stats[game.passes];$('record-mode').textContent=`${game.passes} Pass${game.passes>1?'es':''} · Saved locally`;$('wins').textContent=`${rec.wins} / ${rec.played}`;$('rate').textContent=rec.played?`${Math.round(rec.wins*100/rec.played)}%`:'—';$('best-time').textContent=rec.bestMs===null?'—':clock(rec.bestMs);$('best-score').textContent=rec.highScore===null?'—':rec.highScore;}
+  function sourceFrom(node){if(!node?.dataset)return null;if(node.dataset.type==='w')return{type:'w'};if(node.dataset.type==='p')return{type:'p',index:Number(node.dataset.index)};return null;}
+  board.addEventListener('click',e=>{if(ignoreClick){ignoreClick=false;return;}const el=e.target.closest('button');if(!el||!ready||game.won)return;if(el.dataset.type==='stock')draw();else{const src=sourceFrom(el);if(src)choose(src);}});
+  // Pointer drag-to-pair. Selection/click remains the primary input, including touch.
+  board.addEventListener('pointerdown',e=>{const card=e.target.closest('.card.available');if(!card||!ready||game.won||e.button!==0)return;const src=sourceFrom(card);if(!src)return;drag={src,x:e.clientX,y:e.clientY,id:e.pointerId,active:false,ghost:null};});
+  addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.active&&dx*dx+dy*dy>64){drag.active=true;const original=board.querySelector(`.card[data-type="${drag.src.type}"]${drag.src.type==='p'?`[data-index="${drag.src.index}"]`:''}`);if(original){drag.ghost=original.cloneNode(true);drag.ghost.style.position='fixed';drag.ghost.style.left=`${e.clientX-geom.cw/2}px`;drag.ghost.style.top=`${e.clientY-geom.ch/3}px`;drag.ghost.style.width=`${geom.cw}px`;drag.ghost.style.height=`${geom.ch}px`;drag.ghost.style.zIndex=100;drag.ghost.style.pointerEvents='none';drag.ghost.style.opacity='.86';document.body.append(drag.ghost);}}if(drag.active&&drag.ghost){drag.ghost.style.left=`${e.clientX-geom.cw/2}px`;drag.ghost.style.top=`${e.clientY-geom.ch/3}px`;}});
+  addEventListener('pointerup',e=>{if(!drag||e.pointerId!==drag.id)return;const d=drag;drag=null;d.ghost?.remove();if(!d.active)return;ignoreClick=true;setTimeout(()=>ignoreClick=false,0);const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.card.available');const dest=sourceFrom(target);if(dest&&matches(d.src,dest))removeCards(d.src,dest);else setStatus('Drop on another exposed card to make 13.');});
+  addEventListener('pointercancel',()=>{drag?.ghost?.remove();drag=null;});
+  $('undo').addEventListener('click',undo);$('hint').addEventListener('click',hint);$('new').addEventListener('click',()=>requestNew());$('mode-1').addEventListener('click',()=>{if(game.passes!==1)requestNew(randomSeed(),1);});$('mode-3').addEventListener('click',()=>{if(game.passes!==3)requestNew(randomSeed(),3);});$('confirm-yes').addEventListener('click',confirmNew);$('confirm-no').addEventListener('click',()=>{pendingNew=null;$('confirm').close();});$('confirm').addEventListener('cancel',()=>pendingNew=null);
+  $('deal-code').addEventListener('click',()=>{$('seed-input').value=game.seed;$('deal-dialog').showModal();});$('seed-cancel').addEventListener('click',()=>$('deal-dialog').close());$('deal-form').addEventListener('submit',e=>{e.preventDefault();const n=Number($('seed-input').value);if(!Number.isSafeInteger(n)||n<1||n>MAX_SEED)return;$('deal-dialog').close();requestNew(n,game.passes);});
+  addEventListener('keydown',e=>{if(e.altKey||e.ctrlKey||e.metaKey||e.target.closest('dialog')||e.target.matches('input'))return;const k=e.key.toLowerCase();if(k==='escape'){selection=null;hints=[];paint();setStatus('Selection cleared.');}else if(k==='u'||(k==='z'&&e.shiftKey)){e.preventDefault();undo();}else if(k==='h'){e.preventDefault();hint();}else if(k==='d'){e.preventDefault();draw();}else if(k==='n'){e.preventDefault();requestNew();}});
+
+  // Live Spell Book colors. A sandboxed game has an opaque origin and cannot
+  // access the parent's storage directly; use the Games module's message API.
+  function colorRGB(value){const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.fillStyle=value;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3);}
+  function luminance(rgb){const v=rgb.map(x=>(x/=255)<=.04045?x/12.92:((x+.055)/1.055)**2.4);return v[0]*.2126+v[1]*.7152+v[2]*.0722;}
+  function contrast(a,b){const x=luminance(a),y=luminance(b);return(Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
+  function applyTheme(theme={}){const root=document.documentElement;for(const name of ['bg','surface','surface2','border','text','muted','accent'])if(typeof theme[name]==='string'&&CSS.supports('color',theme[name]))root.style.setProperty('--'+name,theme[name]);if(['light','dark'].includes(theme.mode))root.dataset.mode=theme.mode;if(typeof theme.font==='string'&&theme.font.length<250)root.style.setProperty('--font',theme.font);const style=getComputedStyle(root);const accent=colorRGB(style.getPropertyValue('--accent').trim()),text=colorRGB(style.getPropertyValue('--text').trim()),surface=colorRGB(style.getPropertyValue('--surface2').trim());root.style.setProperty('--accent-ink',luminance(accent)>.179?'#101010':'#ffffff');let color=accent;for(let i=1;i<=10&&contrast(color,surface)<3.5;i++)color=accent.map((v,j)=>Math.round(v+(text[j]-v)*i/10));root.style.setProperty('--suit-accent',`rgb(${color.join(',')})`);}
+  function count(x){return Number.isSafeInteger(x)&&x>=0?x:0;}
+  function validGame(g){if(!g||!Number.isSafeInteger(g.seed)||g.seed<1||g.seed>MAX_SEED||![1,3].includes(g.passes)||!Array.isArray(g.pyramid)||g.pyramid.length!==28||!Array.isArray(g.removed)||g.removed.length!==28||!g.removed.every(x=>typeof x==='boolean')||!Array.isArray(g.stock)||!Array.isArray(g.waste)||!Array.isArray(g.discard)||!Number.isSafeInteger(g.redeals)||g.redeals<0||g.redeals>=g.passes||!Number.isSafeInteger(g.moves)||g.moves<0||!Number.isSafeInteger(g.score)||g.score<0||!Number.isFinite(g.elapsed)||g.elapsed<0||typeof g.started!=='boolean'||typeof g.won!=='boolean')return false;const seen=g.pyramid.filter((_,i)=>!g.removed[i]).concat(g.stock,g.waste,g.discard);if(seen.length!==52||new Set(seen).size!==52||!seen.every(id=>Number.isInteger(id)&&id>=0&&id<52))return false;return g.won===g.removed.every(Boolean);}
+  function restore(saved){if(!saved||typeof saved!=='object')return;if(saved.stats&&typeof saved.stats==='object')for(const mode of ['1','3']){const s=saved.stats[mode];if(!s||typeof s!=='object')continue;stats[mode]={wins:count(s.wins),played:Math.max(count(s.played),count(s.wins)),bestMs:typeof s.bestMs==='number'&&Number.isFinite(s.bestMs)&&s.bestMs>=0?s.bestMs:null,highScore:typeof s.highScore==='number'&&Number.isFinite(s.highScore)&&s.highScore>=0?s.highScore:null};}if(validGame(saved.game)){game=saved.game;history=Array.isArray(saved.history)&&!game.won?saved.history.filter(validGame).slice(-75):[];timerStart=null;}}
+  function save(){if(!ready||!game)return;const data={version:1,stats,game:{...game,elapsed:timeNow()},history};if(embedded){if(hostConnected)parent.postMessage({spellbook:'save',data},'*');}else{try{localStorage.setItem(LOCAL_KEY,JSON.stringify(data));}catch{$('notice').textContent='Browser storage unavailable: progress may not persist.';}}}
+  function initialize(data){clearTimeout(handshake);restore(data);ready=true;if(!game)startGame();else{setStatus(game.won?'Pyramid cleared!':game.started?'Deal restored. Timer resumes on your next move.':'Pair exposed cards totaling 13. Kings clear alone.',game.won);render();}}
+  addEventListener('message',e=>{if(!embedded||e.source!==parent||!e.data||typeof e.data!=='object')return;const msg=e.data;if(msg.spellbook==='hello'){applyTheme(msg.theme||{});if(!hostConnected){hostConnected=true;$('notice').textContent='';if(!ready)initialize(msg.data);else if(!game.started&&!game.won){game=null;initialize(msg.data);}else save();}}else if(msg.spellbook==='error')$('notice').textContent='Spell Book could not save: '+String(msg.message||'Unknown error');});
+  applyTheme();
+  if(embedded){parent.postMessage({spellbook:'load'},'*');handshake=setTimeout(()=>{if(!ready){initialize(null);$('notice').textContent='Spell Book connection unavailable; progress may not persist.';}},1500);}else{let saved=null;try{saved=JSON.parse(localStorage.getItem(LOCAL_KEY)||'null');}catch{}initialize(saved);}
+  setInterval(()=>{if(game)$('time').textContent=clock(timeNow());},250);
+  setInterval(()=>{if(timerStart!==null&&!game?.won)save();},5000);
+  addEventListener('pagehide',save);document.addEventListener('visibilitychange',()=>{if(document.hidden)save();});
+})();
+</script>
+</body>
+</html>

@@ -360,7 +360,7 @@ Get-CimInstance Win32_Process -Filter "Name = '$name'" | Select-Object -First 1<
 <script id="readme-source" type="text/x-readme">
 # Spell Book
 
-**Version 7.2 — 20261121**
+**Version 8 — 20261202**
 
 Spell Book is a local-first reference for commands, scripts and technical terms, with a notebook (the Compendium), small tools and the MITRE ATT&CK matrix. It runs in the browser with plain HTML, CSS and JavaScript: no account and no installation. Open `index.html` to use it. Linking a data file needs Chrome or Edge. An optional database server (`remote-db/`) keeps everything in PostgreSQL instead, for using one Spell Book from several computers and phones.
 
@@ -507,9 +507,9 @@ What a module can add:
 ## Project Files
 
 ```text
-spell-book-experimental-v7.1/
+spell-book/
 ├── index.html                 Top bar, shared windows, startup, this README
-├── CHANGELOG-v7.2.md          Every change in this version
+├── CHANGELOG-v8.md            Every change in this version
 ├── css/                       Shared styles
 ├── js/
 │   ├── core/                  What every tab shares
@@ -546,7 +546,7 @@ This guide is built into `index.html`, in `<script id="readme-source" type="text
 
 ## Version History
 
-**Version 7.2 — 20261121**
+**Version 8 — 20261202**
 
 - **Tabs are modules:** `modules/`, sharing a core in `js/core/`. Tabs can be reordered, turned off in Settings, removed or added, and Spells is one of them.
 - **New tabs:** **Tools** (man page importer, converters, interpreters), **ATT&CK**, and **Games** (HTML games in their own folders, with Tic-Tac-Toe).
@@ -556,7 +556,7 @@ This guide is built into `index.html`, in `<script id="readme-source" type="text
 - **Compendium:** templates (filter tables became template tables), Variables, images (notes moved to IndexedDB), note presets, Duplicate, note tags, fonts and sizes, Alt shortcuts, dragging between tomes, note width, Branch view (a note with every note inside it), stars, Select & Export, the Archive (sealing renamed: archived branches and tomes are locked and kept out of the way, in their own tab) and Export as Markdown.
 - **Trash** for every tab. **Tutorials** for each tab, with a first-start question.
 - **Database server:** password sign-in and a Docker setup.
-- **Details:** every change, with its files, is in `CHANGELOG-v7.2.md`.
+- **Details:** every change, with its files, is in `CHANGELOG-v8.md`.
 
 **Version 7.1 — 20261111**
 
