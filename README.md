@@ -165,7 +165,7 @@ What a module can add:
 ```text
 spell-book-experimental-v7.1/
 ├── index.html                 Top bar, shared windows, startup, this README
-├── CHANGELOG-v8.md          Every change in this version
+├── CHANGELOG-v8.md          What changed since v8 first came out
 ├── css/                       Shared styles
 ├── js/
 │   ├── core/                  What every tab shares
@@ -212,7 +212,7 @@ This guide is built into `index.html`, in `<script id="readme-source" type="text
 - **Compendium:** templates (filter tables became template tables), Variables, images (notes moved to IndexedDB), note presets, Duplicate, note tags, fonts and sizes, Alt shortcuts, dragging between tomes, note width, Branch view (a note with every note inside it), stars, Select & Export, the Archive (sealing renamed: archived branches and tomes are locked and kept out of the way, in their own tab) and Export as Markdown.
 - **Trash** for every tab. **Tutorials** for each tab, with a first-start question.
 - **Database server:** password sign-in and a Docker setup.
-- **Details:** every change, with its files, is in `CHANGELOG-v8.md`.
+- **Since the first v8 release:** every change, with its files, is in `CHANGELOG-v8.md`.
 
 **Version 7.1 — 20261111**
 
