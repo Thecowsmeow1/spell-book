@@ -73,9 +73,22 @@ window.SpellBook.tutorial({
       text: '<b>Insert Command</b>, <b>Script</b> and <b>Term</b> put one of your entries in the note as a live card, with its values filled in from the note.',
     },
     {
+      target: () => {
+        const group = document.getElementById('notes-tools-group')
+        return group && !group.hidden ? document.getElementById('notes-insert-tool') : null
+      },
+      title: 'Tools in notes',
+      text: '<b>Insert Tool</b> (<kbd>Alt+O</kbd>) puts a tool from the Tools tab in the note, such as the number converter or a code table. What you type in it stays in the note, and <b>Variables…</b> on it lets a field follow one of the note’s variables.',
+    },
+    {
+      target: () => document.querySelector('#notes-editor .note-code-vi:not(:disabled)'),
+      title: 'Vi Mode',
+      text: 'The <b>Vi</b> button on a code block makes it edit like vi. Only what you write with <code>:w</code> is kept, and <code>:wq</code> leaves the block; clicking out with unwritten changes asks first.',
+    },
+    {
       target: '#notes-insert-block',
       title: 'Templates and variables',
-      text: 'The table button (<b>Insert Template</b>, <kbd>Alt+P</kbd>) adds a ready-made table. The <b>{x}</b> button (<b>Insert Variable</b>, <kbd>Alt+V</kbd>) adds a value from the note’s Variables, such as a target’s address.',
+      text: 'The table button (<b>Insert Template</b>, <kbd>Alt+T</kbd>) adds a ready-made table. The <b>{x}</b> button (<b>Insert Variable</b>, <kbd>Alt+V</kbd>) adds a value from the note’s Variables, such as a target’s address.',
     },
     {
       target: '.env-panel',

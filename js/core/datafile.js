@@ -22,6 +22,14 @@
 // files work the same either way. Read and write them with
 // DataFile.getItem / setItem / removeItem; ready() loads them (and moves any
 // still in localStorage) before the app starts.
+//
+// Other places change the data too:
+//   - another tab of this browser: its changes are taken over here at once
+//     (onElsewhere tells the modules to reread theirs), so an older copy is
+//     never written back over them;
+//   - another computer or browser with the same file: the file's savedAt is
+//     remembered at each load and save, and a save that finds another one
+//     asks instead of overwriting (showClash).
 window.DataFile = (() => {
   const DB_NAME = 'spellbook_handles'
   const STORE_NAME = 'handles'
@@ -36,6 +44,8 @@ window.DataFile = (() => {
   // 'spellbook_filestamp_v1' is the savedAt of the file last loaded / saved.
   const FILEMODE_KEY = 'spellbook_filemode_v1'
   const STAMP_KEY = 'spellbook_filestamp_v1'
+  // The savedAt of the linked file when this browser last loaded or saved it.
+  const SEEN_KEY = 'spellbook_file_seen_v1'
   const FORMAT = 'spellbook-data'
   const PREFIXES = ['spellbook_', 'cmdref_']
   // Per-browser switches that stay out of the file. Autosave is not one of
@@ -45,6 +55,11 @@ window.DataFile = (() => {
     UNSAVED_KEY,
     FILEMODE_KEY,
     STAMP_KEY,
+    SEEN_KEY,
+    // (Listed here, not only where they're written, so they are kept out from
+    // the very start of a page: unsaved.js and attachments.js.)
+    'spellbook_saved_baseline_v1',
+    'spellbook_attachments_offered_v1',
   ])
   const PICKER_TYPES = [
     {
@@ -86,7 +101,11 @@ window.DataFile = (() => {
   // Counts data changes, so a save only marks things saved when nothing
   // changed while the file was being written.
   let changes = 0
+  // The data was just replaced and the page is about to reload: what the app
+  // still holds in memory is the old data, so nothing more is written.
+  let frozen = false
   function collect() {
+    if (frozen) return
     collectors.forEach((collector) => {
       try {
         collector()
@@ -99,9 +118,16 @@ window.DataFile = (() => {
   // ── Large values (IndexedDB)
   // Kept in memory once loaded, so reading is instant; each write is copied
   // to IndexedDB in the background, in order.
-  // The Compendium's trash holds whole notes, images and all, so it goes there too.
+  // The Compendium's trash holds whole notes, images and all, so it goes there
+  // too, and so do the manuals and help imported on the Bash and PowerShell
+  // tools and what other tools keep (spellbook_tool_<folder>_…).
   const isBig = (key) =>
-    typeof key === 'string' && (key.startsWith('spellbook_notes_v1') || key === 'spellbook_trash_notes_v1')
+    typeof key === 'string' &&
+    (key.startsWith('spellbook_notes_v1') ||
+      key === 'spellbook_trash_notes_v1' ||
+      key === 'spellbook_bash_v1' ||
+      key === 'spellbook_ps_help_v1' ||
+      key.startsWith('spellbook_tool_'))
   const BIG_DB = 'spellbook_data'
   const BIG_STORE = 'values'
   const big = new Map()
@@ -169,7 +195,11 @@ window.DataFile = (() => {
 
   // Reloads the page once every large-value write has finished, so a restore
   // that replaced the notes is not cut off.
-  async function reloadPage() {
+  // replaced: the saved data was replaced (a file, a backup or the database
+  // loaded), so edits still in memory belong to the old data and are dropped.
+  async function reloadPage({ replaced = false } = {}) {
+    if (replaced) frozen = true
+    else collect()
     try {
       await bigWrites
     } catch {}
@@ -178,7 +208,10 @@ window.DataFile = (() => {
 
   // Writes one large value (null removes it). Resolves true once stored.
   let pendingBig = 0
+  const bigSeq = new Map() // writes so far, per key
   function writeBig(key, value) {
+    const changed = value === null ? big.has(key) : big.get(key) !== value
+    bigSeq.set(key, (bigSeq.get(key) || 0) + 1)
     if (value === null) big.delete(key)
     else big.set(key, value)
     if (!bigDb) {
@@ -202,6 +235,7 @@ window.DataFile = (() => {
             bigError = ''
             bigListeners.forEach((listener) => listener(''))
           }
+          if (changed && channel) channel.postMessage({ key })
           return true
         },
         failBig,
@@ -219,6 +253,63 @@ window.DataFile = (() => {
     return false
   }
 
+  // ── Changes made in another tab of this browser
+  // Large values are announced on a channel once stored, the others by the
+  // browser's storage event. The copy here is replaced and the listeners
+  // hear which keys changed.
+  let channel = null
+  const elsewhereListeners = new Set()
+  const elsewhere = new Set()
+  let elsewhereTimer = null
+  function changedElsewhere(key) {
+    if (frozen || !isDataKey(key)) return
+    changes++ // a save already under way doesn't have it
+    elsewhere.add(key)
+    clearTimeout(elsewhereTimer)
+    elsewhereTimer = setTimeout(() => {
+      const keys = new Set(elsewhere)
+      elsewhere.clear()
+      ;[...elsewhereListeners].forEach((listener) => {
+        try {
+          listener(keys)
+        } catch (err) {
+          console.error(err)
+        }
+      })
+      keys.forEach((each) => dataListeners.forEach((listener) => {
+        try {
+          listener(each)
+        } catch {}
+      }))
+    }, 40)
+  }
+  try {
+    channel = new BroadcastChannel('spellbook_data')
+    channel.onmessage = async ({ data }) => {
+      const key = data && data.key
+      if (!isBig(key)) return
+      await ready()
+      await bigWrites
+      const seq = bigSeq.get(key)
+      if (!bigDb) return
+      const value = await bigTx('readonly', (store) => store.get(key)).catch(() => undefined)
+      if (bigSeq.get(key) !== seq) return // written here meanwhile
+      if (typeof value === 'string' ? big.get(key) === value : !big.has(key)) return
+      if (typeof value === 'string') big.set(key, value)
+      else big.delete(key)
+      changedElsewhere(key)
+    }
+  } catch {}
+  window.addEventListener('storage', (event) => {
+    if (event.storageArea !== localStorage || !event.key) return
+    if (isBig(event.key)) {
+      if (bigDb) return
+      if (event.newValue === null) big.delete(event.key)
+      else big.set(event.key, event.newValue)
+    }
+    changedElsewhere(event.key)
+  })
+
   const getItem = (key) => {
     if (isBig(key) && (bigDb || big.has(key))) return big.has(key) ? big.get(key) : null
     return localStorage.getItem(key)
@@ -233,6 +324,7 @@ window.DataFile = (() => {
         return Promise.resolve(false)
       }
     }
+    if (frozen) return Promise.resolve(true)
     const done = writeBig(key, String(value))
     markChanged(key)
     return done
@@ -242,6 +334,7 @@ window.DataFile = (() => {
       localStorage.removeItem(key)
       return Promise.resolve(true)
     }
+    if (frozen) return Promise.resolve(true)
     const done = writeBig(key, null)
     markChanged(key)
     return done
@@ -437,8 +530,55 @@ window.DataFile = (() => {
       } catch {}
       throw err
     }
+    markSeen(data.savedAt)
     return data
   }
+
+  // ── The file changed somewhere else
+  function markSeen(savedAt) {
+    try {
+      if (savedAt) nativeSet.call(localStorage, SEEN_KEY, String(savedAt))
+      else nativeRemove.call(localStorage, SEEN_KEY)
+    } catch {}
+  }
+  // The savedAt of the file as it is now, when that isn't the one this
+  // browser last loaded or saved; otherwise ''. (It's near the top of the
+  // file, so a large file isn't read whole.)
+  async function changedStamp(handle) {
+    const seen = localStorage.getItem(SEEN_KEY)
+    if (!seen) return ''
+    const head = await (await handle.getFile()).slice(0, 1000).text()
+    const found = head.match(/"savedAt"\s*:\s*"([^"]*)"/)
+    return found && found[1] !== seen ? found[1] : ''
+  }
+  let clash = '' // the stamp of the file waiting for a choice
+  let clashShown = ''
+  function showClash(name) {
+    clashShown = clash
+    showBanner(
+      `"${name}" was changed somewhere else (another computer or browser) since this browser last loaded or saved it, so your changes here were not saved to it.`,
+      [
+        {
+          label: 'Keep mine (overwrite the file)',
+          primary: true,
+          run: async (banner, message) => {
+            if (await save({ ask: true, force: true })) closeBanner(banner)
+            else message.textContent = lastError || 'Could not save the file.'
+          },
+        },
+        {
+          label: 'Use the file (reload)',
+          run: async () => {
+            if (await loadNow()) reloadPage({ replaced: true })
+          },
+        },
+        { label: 'Download a copy of mine', run: downloadMine },
+        { label: 'Not now', run: closeBanner },
+      ],
+    )
+  }
+  const downloadMine = () =>
+    downloadFile(backupName('spellbook-data', 'json'), exportText(), 'application/json;charset=utf-8')
 
   // Reads the file back and checks it holds exactly what was written.
   async function checkWritten(handle, data) {
@@ -481,6 +621,8 @@ window.DataFile = (() => {
         return { status: 'needs-permission', name: handle.name }
       }
       if (getFlag(UNSAVED_KEY)) {
+        clash = await changedStamp(handle)
+        if (clash) return { status: 'local-newer', name: handle.name, clash: true }
         // This browser has newer changes than the file: keep them and offer a
         // later save instead of overwriting local work during startup.
         if (autosaveOn()) schedule()
@@ -489,6 +631,7 @@ window.DataFile = (() => {
       const data = await readHandle(handle)
       if (!data) return { status: 'empty', name: handle.name }
       applyToStorage(data)
+      markSeen(data.savedAt)
       return { status: 'loaded', name: handle.name, savedAt: data.savedAt }
     } catch (err) {
       lastError = err.message || String(err)
@@ -547,7 +690,12 @@ window.DataFile = (() => {
   // Writes the snapshot now. Resolves true when it was written.
   // ask: may ask for permission to the file (only from a click, such as Save).
   // verify: reads the file back to check it (Save; autosave skips this).
-  function save({ ask = false, verify = false } = {}) {
+  // force: write even when the file was changed somewhere else.
+  // (Only one tab writes the file at a time.)
+  const oneAtATime = (task) =>
+    navigator.locks && navigator.locks.request ? navigator.locks.request('spellbook_file', task) : task()
+  function save({ ask = false, verify = false, force = false } = {}) {
+    if (frozen) return saving
     collect()
     // Chain saves so rapid edits cannot open competing writable streams or
     // reorder snapshots. Returning the shared promise lets the UI await it.
@@ -565,16 +713,29 @@ window.DataFile = (() => {
           notify()
           return false
         }
-        const seen = changes
+        let seen
         writing++
         notify()
         let written
         try {
-          written = await writeHandle(handle)
+          written = await oneAtATime(async () => {
+            clash = force ? '' : await changedStamp(handle)
+            if (clash) return null
+            seen = changes
+            const data = await writeHandle(handle)
+            if (verify) await checkWritten(handle, data)
+            return data
+          })
         } finally {
           writing--
         }
-        if (verify) await checkWritten(handle, written)
+        if (!written) {
+          lastError = 'The data file was changed somewhere else since it was last loaded or saved here. Choose which to keep in the message at the top of the page.'
+          notify()
+          // Asked once for each change of the file, and again on Save.
+          if (ask || clashShown !== clash) showClash(handle.name)
+          return false
+        }
         if (changes === seen) {
           dirty = false
           setFlag(UNSAVED_KEY, false)
@@ -607,6 +768,7 @@ window.DataFile = (() => {
   // Saves right away if there are unsaved changes (also used before leaving).
   function flush() {
     collect()
+    if (frozen) return saving
     return dirty && (remoteActive() || autosaveOn()) ? save() : saving
   }
 
@@ -636,11 +798,14 @@ window.DataFile = (() => {
     changes++
     schedule()
   }
+  const ignored = (storage, key) => frozen && !applying && storage === window.localStorage && isDataKey(key)
   Storage.prototype.setItem = function (key, value) {
+    if (ignored(this, key)) return
     nativeSet.call(this, key, value)
     noteChange(this, key)
   }
   Storage.prototype.removeItem = function (key) {
+    if (ignored(this, key)) return
     nativeRemove.call(this, key)
     noteChange(this, key)
   }
@@ -668,6 +833,7 @@ window.DataFile = (() => {
       lastError,
       saving: writing > 0,
       pending: Boolean(timer),
+      clash: Boolean(clash),
       remote: remote ? remote.state() : null,
     }
   }
@@ -684,6 +850,8 @@ window.DataFile = (() => {
     const data = await readHandle(handle)
     await store.put(handle)
     setFlag(LINKED_KEY, true)
+    markSeen(data && data.savedAt)
+    clash = ''
     notify()
     return { name: handle.name, data }
   }
@@ -703,10 +871,16 @@ window.DataFile = (() => {
       suggestedName: 'spellbook-data.json',
       types: PICKER_TYPES,
     })
+    collect()
     await store.put(handle)
     setFlag(LINKED_KEY, true)
+    const seen = changes
     await writeHandle(handle)
-    setFlag(UNSAVED_KEY, false)
+    clash = ''
+    if (changes === seen) {
+      setFlag(UNSAVED_KEY, false)
+      emitSaved('file')
+    }
     lastSaved = new Date()
     notify()
     return { name: handle.name }
@@ -729,6 +903,8 @@ window.DataFile = (() => {
     const data = await readHandle(handle)
     if (!data) throw new Error('The linked file is empty.')
     apply(data)
+    markSeen(data.savedAt)
+    clash = ''
     return data
   }
 
@@ -746,6 +922,9 @@ window.DataFile = (() => {
     await store.del()
     setFlag(LINKED_KEY, false)
     setFlag(UNSAVED_KEY, false)
+    markSeen(null)
+    clash = ''
+    lastError = ''
     // Autosave stays as set: it is a setting in the data file now, and comes
     // back into play when a file is linked again.
     notify()
@@ -778,6 +957,27 @@ window.DataFile = (() => {
 
   const closeBanner = (banner) => banner.remove()
 
+  // This browser has changes the linked file lacks: offer to save them.
+  function showLocalNewer(name) {
+    showBanner(`This browser has changes that are not in "${name}" yet.`, [
+      {
+        label: 'Save to file',
+        primary: true,
+        run: async (banner, message) => {
+          if (await save({ ask: true })) closeBanner(banner)
+          else message.textContent = lastError || 'Could not save the file.'
+        },
+      },
+      {
+        label: 'Use the file instead',
+        run: async () => {
+          if (await loadNow()) reloadPage({ replaced: true })
+        },
+      },
+      { label: 'Not now', run: closeBanner },
+    ])
+  }
+
   // Called once the app is running: starts tracking changes and, if the load
   // needs the user's attention, shows a banner.
   // settings.js calls this after the startup loader reports its result.
@@ -792,10 +992,16 @@ window.DataFile = (() => {
           {
             label: 'Load it now',
             primary: true,
-            run: async () => {
+            run: async (banner) => {
               if (!(await reconnect())) return
-              const data = await loadNow()
-              if (data) reloadPage()
+              collect()
+              if (!getFlag(UNSAVED_KEY)) {
+                if (await loadNow()) reloadPage({ replaced: true })
+                return
+              }
+              // Changes made here that the file doesn't have: not thrown away.
+              if (!autosaveOn()) return showLocalNewer(result.name)
+              if (await save({ ask: true })) closeBanner(banner)
             },
           },
           { label: 'Not now', run: closeBanner },
@@ -822,34 +1028,16 @@ window.DataFile = (() => {
             run: () => {
               apply(window.SPELLBOOK_DATA)
               markFile(window.SPELLBOOK_DATA.savedAt)
-              reloadPage()
+              reloadPage({ replaced: true })
             },
           },
           { label: 'Not now', run: closeBanner },
         ],
       )
+    } else if (result.status === 'local-newer' && result.clash) {
+      showClash(result.name)
     } else if (result.status === 'local-newer' && !autosaveOn()) {
-      showBanner(
-        `This browser has changes that are not in "${result.name}" yet.`,
-        [
-          {
-            label: 'Save to file',
-            primary: true,
-            run: async (banner, message) => {
-              if (await save()) closeBanner(banner)
-              else message.textContent = lastError || 'Could not save the file.'
-            },
-          },
-          {
-            label: 'Use the file instead',
-            run: async () => {
-              const data = await loadNow()
-              if (data) reloadPage()
-            },
-          },
-          { label: 'Not now', run: closeBanner },
-        ],
-      )
+      showLocalNewer(result.name)
     } else if (result.status === 'error') {
       showBanner(`Could not load "${result.name}": ${result.error}`, [
         { label: 'Dismiss', run: closeBanner },
@@ -885,6 +1073,13 @@ window.DataFile = (() => {
     )
     const data = parse(scripted ? scripted[1] : text)
     if (!data) throw new Error('That file is empty.')
+    if (getFlag(LINKED_KEY)) {
+      // The linked file still has the old data: these are changes to save
+      // to it, or the next start would load the old data again.
+      applyToStorage(data)
+      setFlag(UNSAVED_KEY, true)
+      return data
+    }
     apply(data)
     markFile(data.savedAt)
     return data
@@ -896,6 +1091,8 @@ window.DataFile = (() => {
     remote = factory({
       UNSAVED_KEY,
       snapshot,
+      isDataKey,
+      collect,
       applyToStorage,
       getFlag,
       setFlag,
@@ -968,6 +1165,17 @@ window.DataFile = (() => {
     // before every save, export and the save on leaving the page.
     beforeSave: (collector) => collectors.add(collector),
     getState,
+    // The linked file's text: '' when no file is linked, null when it can't
+    // be read now (attachments.js looks for links in it).
+    async fileText() {
+      const handle = await currentHandle()
+      if (!handle) return ''
+      try {
+        return (await permission(handle)) === 'granted' ? await (await handle.getFile()).text() : null
+      } catch {
+        return null
+      }
+    },
     // The linked file's handle, or null (attachments.js opens its folder picker there).
     fileHandle: currentHandle,
     linkExisting,
@@ -982,6 +1190,9 @@ window.DataFile = (() => {
     onChange: (listener) => listeners.add(listener),
     // Called with the key whenever a saved value changes.
     onDataChange: (listener) => dataListeners.add(listener),
+    // listener(keys): another tab of this browser changed these saved values
+    // (a Set); getItem() already returns the new ones.
+    onElsewhere: (listener) => elsewhereListeners.add(listener),
     // Called when the data matches a saved copy ('file', 'database',
     // 'backup', 'loaded'); markBackedUp() reports a downloaded backup.
     onSaved: (listener) => savedListeners.add(listener),

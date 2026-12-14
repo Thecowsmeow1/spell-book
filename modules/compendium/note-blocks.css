@@ -141,15 +141,75 @@
 .nb-table-wrap {
   overflow-x: auto;
 }
-/* Long tables scroll inside the section, with the headings kept in view. */
-.nb-table-wrap:has(> .nb-table tbody > tr:nth-child(16)) {
-  max-height: 36rem;
+/* Tables of more than 15 records, and sections made shorter with their bottom
+  edge, scroll inside the section (note-blocks.js sets how tall), with a
+  table's headings kept in view. */
+.nb-scroll {
   overflow: auto;
 }
-.nb-table-wrap:has(> .nb-table tbody > tr:nth-child(16)) .nb-table th {
+.nb-table-wrap.nb-scroll {
+  scroll-padding-top: 3.5rem;
+}
+.nb-table-wrap.nb-scroll .nb-table th {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 3;
+}
+/* Set column widths (dragged, or a long table's). */
+.nb-table.nb-fixed {
+  table-layout: fixed;
+  max-width: none;
+}
+.nb-fixed td,
+.nb-fixed th {
+  min-width: 0;
+}
+.nb-fixed td {
+  overflow-wrap: anywhere;
+}
+.nb-fixed td > .nb-wrap-none {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A long table: rows out of view aren't on the page (nb-gap stands in). */
+.nb-windowed {
+  overflow-y: scroll;
+  overflow-anchor: none;
+}
+.nb-table-wrap.nb-windowed {
+  position: relative;
+}
+.nb-full {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  visibility: hidden;
+  pointer-events: none;
+}
+.nb-table tr.nb-gap > td {
+  padding: 0;
+  border: 0;
+}
+/* A heading's right edge: drag to set the column's width. */
+.nb-col-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.nb-col-resize:hover,
+.nb-widening .nb-col-resize:active {
+  background: var(--accent);
+}
+.nb-widening,
+.nb-widening * {
+  cursor: col-resize !important;
+  user-select: none;
 }
 /* Headings sort when clicked */
 .nb-table th.nb-sortable {
@@ -174,21 +234,84 @@
   background: color-mix(in srgb, var(--accent), transparent 95%);
 }
 /* The filter box in a section's header */
+/* Grows to 18rem but gives way first, so the buttons stay on one line. */
+.nb-search {
+  display: flex;
+  flex: 1 1 11rem;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 18rem;
+}
+.nb-lang,
+.nb-query-toggle {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left: 0;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.nb-lang {
+  width: auto;
+  padding: 0 0.2rem;
+  border-radius: 0 5px 5px 0;
+}
+.nb-lang:has(+ .nb-query-toggle:not([hidden])) {
+  border-radius: 0;
+}
+.nb-query-toggle {
+  padding: 0 0.5rem;
+  border-radius: 0 5px 5px 0;
+}
+.nb-query-toggle[hidden] {
+  display: none;
+}
+.nb-lang:hover,
+.nb-query-toggle:hover,
+.nb-query-toggle[aria-expanded='true'] {
+  color: var(--text);
+}
+.nb-query-error {
+  margin: 0 0 0.5rem;
+  color: #ef4444;
+  font-size: 0.8rem;
+}
+.nb-query-error[hidden] {
+  display: none;
+}
+.nb-query-help {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.2rem 0.9rem;
+  margin: 0 0 0.6rem;
+  padding: 0.5rem 0.65rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.8rem;
+}
+.nb-query-help dd {
+  margin: 0;
+  color: var(--muted);
+}
 .nb-filter {
-  /* Grows to 12rem but gives way first, so the buttons stay on one line. */
   flex: 1 1 5rem;
   width: 5rem;
-  max-width: 12rem;
+  min-width: 0;
   padding: 0.25rem 0.5rem;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 5px 0 0 5px;
   color: var(--text);
   font-size: 0.85rem;
 }
 .nb-filter:focus {
   outline: none;
   border-color: var(--accent);
+}
+.nb-filter.nb-query-bad {
+  border-color: #ef4444;
 }
 .nb-table {
   width: 100%;
@@ -588,12 +711,12 @@ input[type='checkbox'].nb-input {
 /* Table headings: ▾ for the column's menu, + for a new column */
 .nb-edit-table th.nb-sortable {
   position: relative;
-  padding-right: 1.4rem;
+  padding-right: 1.65rem;
 }
 .nb-col-menu {
   position: absolute;
   top: 50%;
-  right: 3px;
+  right: 7px;
   transform: translateY(-50%);
   padding: 0 0.3rem;
   background: var(--surface2);
@@ -686,4 +809,210 @@ input[type='checkbox'].nb-input {
   align-items: center;
   gap: 0.4rem;
   margin-top: 0.75rem;
+}
+
+/* Create from CSV (note-blocks.js): the headings found, or your own. */
+.nb-csv-dialog {
+  max-width: 32rem;
+}
+.nb-csv-heads {
+  max-height: 14rem;
+  overflow: auto;
+  margin: 0 0 0.9rem;
+  padding: 0.5rem 0.75rem 0.5rem 2.2rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.nb-csv-heads[hidden] {
+  display: none;
+}
+.nb-csv-dialog textarea {
+  width: 100%;
+  font-family: var(--font-mono, monospace);
+}
+.nb-csv-rows {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+
+/* ─── Function fields and the headings' sort and filter menu ─── */
+.nb-table th.nb-sortable {
+  position: relative;
+  padding-right: 1.65rem;
+}
+.nb-table th:hover .nb-col-menu,
+.nb-col-menu.nb-col-menu-on {
+  opacity: 1;
+}
+.nb-col-menu.nb-col-menu-on {
+  background: var(--accent);
+  color: #fff;
+}
+.nb-col-letter {
+  margin-right: 0.35rem;
+  padding: 0 0.25rem;
+  border-radius: 3px;
+  background: var(--surface2);
+  color: var(--muted);
+  font-family: var(--mono, monospace);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+.nb-table .nb-rownum-col,
+.nb-table .nb-rownum {
+  width: 1%;
+  padding-right: 0.45rem;
+  color: var(--muted);
+  font-family: var(--mono, monospace);
+  font-size: 0.72rem;
+  text-align: right;
+  white-space: nowrap;
+}
+.nb-fx {
+  font-family: var(--mono, monospace);
+  font-size: 0.85em;
+  white-space: pre-wrap;
+}
+.nb-fx-error {
+  color: var(--danger, #f87171);
+}
+.nb-col-function {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.nb-fm-formula {
+  font-family: var(--mono, monospace);
+}
+.nb-fm-problem {
+  color: var(--danger, #f87171);
+  font-size: 0.78rem;
+}
+.nb-fm-problem[hidden] {
+  display: none;
+}
+.nb-fm-hint {
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+.nb-col-pop {
+  position: fixed;
+  z-index: 96;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  width: 16rem;
+  max-width: calc(100vw - 16px);
+  padding: 0.45rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+  color: var(--text);
+  font-size: 0.85rem;
+}
+.nb-col-pop[hidden] {
+  display: none;
+}
+.nb-col-pop hr {
+  width: 100%;
+  margin: 0.25rem 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.nb-cp-title {
+  padding: 0.15rem 0.4rem 0.3rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.nb-cp-item {
+  padding: 0.3rem 0.45rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.nb-cp-item:hover:not(:disabled) {
+  background: var(--surface2);
+}
+.nb-cp-item:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.nb-cp-search {
+  margin: 0.2rem 0;
+}
+.nb-cp-list {
+  max-height: 14rem;
+  overflow: auto;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.nb-cp-value {
+  /* (A column can have thousands of values.) */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1.5rem;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.1rem 0.2rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.nb-cp-value[hidden] {
+  display: none;
+}
+.nb-cp-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.nb-table th.nb-filtered {
+  color: var(--accent);
+}
+/* A Function cell being edited: just its formula. */
+.nb-fx-input {
+  font-family: var(--mono, monospace);
+  font-size: 0.85em;
+}
+/* A record with its own formula or value instead of the column's. */
+.nb-fx.nb-fx-own {
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 3px;
+}
+/* The fill handle on a cell being edited (drag to fill). */
+.nb-table tr.nb-live > td {
+  position: relative;
+}
+.nb-fill-handle {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  z-index: 2;
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  border: 1px solid var(--surface);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.nb-filling,
+.nb-filling * {
+  cursor: crosshair !important;
+  user-select: none;
+}
+.nb-table td.nb-fill-target {
+  outline: 1px dashed var(--accent);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }

@@ -377,15 +377,15 @@
   min-width: 0;
   background: var(--bg);
 }
-/* Expand off (note-width.js): the text is a centered column of the width
-   you set; on a narrower screen it still fits. */
+/* Expand off (note-width.js): the text is a column of the width you set, on
+   the left; on a narrower screen it still fits. */
 .notes-editor-pane.note-fixed-width .notes-editor {
-  padding-left: max(1.5rem, calc((100% - var(--note-width, 820px)) / 2));
-  padding-right: max(1.5rem, calc((100% - var(--note-width, 820px)) / 2));
+  padding-left: 1.5rem;
+  padding-right: max(1.5rem, calc(100% - var(--note-width, 820px) - 1.5rem));
 }
 .note-width-handle {
   position: absolute;
-  z-index: 5;
+  z-index: 2; /* (behind sticky notes, which can sit across it) */
   width: 8px;
   cursor: ew-resize;
   touch-action: none;
@@ -401,8 +401,8 @@
   left: 3px;
   width: 2px;
   border-radius: 1px;
-  background: var(--border);
-  opacity: 0.6;
+  background: var(--accent);
+  opacity: 0.35;
 }
 .note-width-handle:hover::after,
 body.note-width-resizing .note-width-handle::after {
@@ -570,11 +570,10 @@ body.note-width-resizing * {
 .sealed-branch .notes-branch-head .notes-branch-btn {
   margin-left: 0.3rem;
 }
-/* Note width with Expand off: the whole note page is the centered column, so
-   names, tags and text line up. */
+/* Note width with Expand off: the whole note page is the column, so names, tags and text line up. */
 .notes-editor-pane.note-fixed-width .notes-branch {
-  padding-left: max(0px, calc((100% - var(--note-width, 820px)) / 2 - 1.5rem));
-  padding-right: max(0px, calc((100% - var(--note-width, 820px)) / 2 - 1.5rem));
+  padding-left: 0;
+  padding-right: max(0px, calc(100% - var(--note-width, 820px) - 3rem));
 }
 .notes-editor-pane.note-fixed-width .notes-branch .notes-editor {
   padding-left: 1.5rem;
@@ -593,6 +592,9 @@ body.note-width-resizing * {
   padding: 0.3rem 0.5rem;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+}
+.notes-tool[hidden] {
+  display: none;
 }
 .notes-tool {
   display: inline-flex;
@@ -711,6 +713,38 @@ body.note-width-resizing * {
 .notes-editor ul,
 .notes-editor ol {
   padding-left: 1.75rem;
+}
+/* To-do lines (notes.js "To-do lines"): a checkbox in the left padding,
+   crossed out when checked. */
+.notes-editor [data-todo] {
+  position: relative;
+  padding-left: 1.7em;
+}
+.notes-editor li[data-todo] {
+  list-style: none;
+}
+.notes-editor [data-todo]::before {
+  content: '';
+  position: absolute;
+  left: 0.15em;
+  top: calc(0.775em - 0.5em);
+  width: 1em;
+  height: 1em;
+  box-sizing: border-box;
+  border: 1.5px solid var(--muted);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.notes-editor [data-todo]:is(h1, h2, h3, h4, h5, h6)::before {
+  top: calc(0.625em - 0.5em);
+}
+.notes-editor [data-todo='1']::before {
+  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3.5 8.5 3 3 6-7'/%3E%3C/svg%3E") center / 100% no-repeat;
+  border-color: var(--accent);
+}
+.notes-editor [data-todo='1'] {
+  color: var(--muted);
+  text-decoration: line-through;
 }
 .notes-editor h1,
 .notes-editor h2,
@@ -970,7 +1004,7 @@ body.table-row-resizing * {
 .notes-editor-pane.is-sealed .notes-editor img {
   cursor: default;
 }
-/* The frame over a clicked image: corner grip to resize, × to remove */
+/* The frame over a clicked image: its size, and × to remove it */
 .note-image-frame {
   position: fixed;
   z-index: 40;
@@ -981,19 +1015,6 @@ body.table-row-resizing * {
 }
 .note-image-frame[hidden] {
   display: none;
-}
-.note-image-grip {
-  position: absolute;
-  right: -7px;
-  bottom: -7px;
-  width: 14px;
-  height: 14px;
-  background: var(--accent);
-  border: 2px solid var(--bg);
-  border-radius: 3px;
-  cursor: nwse-resize;
-  pointer-events: auto;
-  touch-action: none;
 }
 .note-image-remove {
   position: absolute;
@@ -1586,6 +1607,12 @@ body.table-row-resizing * {
   flex: none;
   vertical-align: -2px;
   margin-right: 0.35em;
+}
+/* The top bar's trash icon on Delete (a mask, sized down to the others). */
+.btn .nav-icon.btn-icon {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
 }
 /* A button that is only its icon (Insert Template, Insert Variable). */
 .btn.btn-icon-only {

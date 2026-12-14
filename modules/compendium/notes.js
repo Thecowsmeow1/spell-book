@@ -68,6 +68,7 @@
       ' ',
     ),
   )
+  const TODO_TAGS = /^(P|DIV|LI|H[1-6])$/
   const ALLOWED_STYLES = [
     'color',
     'background-color',
@@ -113,6 +114,45 @@
     return /^(https?:|mailto:)/i.test(href) ? href : ''
   }
 
+  // Bold, italics, underline and strikethrough set by a style (as the toolbar
+  // and many apps write them) stay when other styles are left out (pastes from
+  // outside Spell Book), as tags.
+  const INLINE_TAGS = new Set('SPAN FONT A B STRONG I EM U S STRIKE DEL SUB SUP CODE MARK'.split(' '))
+  function formatTags(el) {
+    const style = el.style
+    const tags = []
+    const weight = style.fontWeight
+    if (weight === 'bold' || weight === 'bolder' || parseInt(weight, 10) >= 600) tags.push('B')
+    if (/^(italic|oblique)/.test(style.fontStyle)) tags.push('I')
+    const line = `${style.textDecorationLine} ${style.textDecoration}`
+    if (/underline/.test(line)) tags.push('U')
+    if (/line-through/.test(line)) tags.push('S')
+    return tags
+  }
+
+  // Windows hands pasted HTML over as a whole page, with the copied part
+  // marked by <!--StartFragment--> and <!--EndFragment-->, and line breaks
+  // around it that would come in as a space before and after. The page is
+  // kept (a list item's list may lie outside the marks), less the blank text
+  // at its edges and beside the marks.
+  function clipboardFragment(html) {
+    const raw = String(html || '')
+    if (!raw.includes('<!--StartFragment-->')) return raw
+    const body = new DOMParser().parseFromString(raw, 'text/html').body
+    const blank = (node) => node && node.nodeType === Node.TEXT_NODE && !node.data.trim()
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_COMMENT)
+    const marks = []
+    while (walker.nextNode()) if (/^(Start|End)Fragment$/.test(walker.currentNode.data)) marks.push(walker.currentNode)
+    marks.forEach((mark) => {
+      while (blank(mark.previousSibling)) mark.previousSibling.remove()
+      while (blank(mark.nextSibling)) mark.nextSibling.remove()
+      mark.remove()
+    })
+    while (blank(body.firstChild)) body.firstChild.remove()
+    while (blank(body.lastChild)) body.lastChild.remove()
+    return body.innerHTML
+  }
+
   function sanitize(html, { keepStyles = true } = {}) {
     const source = new DOMParser().parseFromString(String(html || ''), 'text/html')
     const target = document.implementation.createHTMLDocument('')
@@ -156,11 +196,45 @@
           to.appendChild(blockShell(child.dataset, target))
           return
         }
+        // Sticky notes: where they are and their color, then their text (not
+        // the bar drawn on screen).
+        if (tag === 'DIV' && child.hasAttribute('data-sticky')) {
+          const box = stickyShell(child.dataset, target)
+          const inner = [...child.childNodes].filter((n) => !(n.nodeType === Node.ELEMENT_NODE && n.hasAttribute('data-sticky-bar')))
+          copyChildren({ childNodes: inner }, box)
+          to.appendChild(box)
+          return
+        }
+        // Drawings: rebuilt from their checked strokes.
+        if (tag === 'DIV' && child.hasAttribute('data-drawing')) {
+          to.appendChild(drawingShell(child.dataset, target))
+          return
+        }
+        // Tools (note-tools.js): which tool, and what was typed in it.
+        if (tag === 'DIV' && child.hasAttribute('data-tool')) {
+          const block = toolShell(child.dataset, target)
+          if (block) to.appendChild(block)
+          return
+        }
+        // Columns (note-columns.js): only straight in the note; anywhere
+        // else what is in them stays.
+        if (tag === 'DIV' && child.hasAttribute('data-columns')) {
+          const cols = [...child.children].filter((c) => c.hasAttribute('data-share'))
+          if (to !== root || cols.length < 2) {
+            ;(cols.length ? cols : [child]).forEach((c) => copyChildren(c, to))
+            return
+          }
+          const row = columnsShell(cols.slice(0, MAX_COLUMNS).map((c) => c.getAttribute('data-share')), target)
+          cols.forEach((c, i) => copyChildren(c, row.children[Math.min(i, MAX_COLUMNS - 1)]))
+          to.appendChild(row)
+          return
+        }
         // Callout boxes (notes-callouts.js): only the known kinds survive.
         if (tag === 'DIV' && /^(info)$/.test(child.getAttribute('data-callout') || '')) {
           const box = target.createElement('div')
           box.className = 'note-callout'
           box.setAttribute('data-callout', child.getAttribute('data-callout'))
+          placeElement(box, child.dataset)
           copyChildren(child, box)
           to.appendChild(box)
           return
@@ -193,11 +267,23 @@
           to.appendChild(wrap)
           return
         }
-        if (!ALLOWED_TAGS.has(tag)) {
-          copyChildren(child, to)
+        let into = to
+        if (!keepStyles && INLINE_TAGS.has(tag) && child.getAttribute('style')) {
+          formatTags(child).forEach((name) => {
+            if (name === tag || (name === 'B' && tag === 'STRONG') || (name === 'I' && tag === 'EM')) return
+            const wrap = target.createElement(name)
+            into.appendChild(wrap)
+            into = wrap
+          })
+        }
+        // A <b> made not bold by its style (Google Docs wraps everything in one).
+        const notBold = /^(B|STRONG)$/.test(tag) && /^(normal|lighter|[1-5]00)$/.test(child.style.fontWeight)
+        if (!ALLOWED_TAGS.has(tag) || notBold) {
+          copyChildren(child, into)
           return
         }
         const copy = target.createElement(tag)
+        if (tag === 'PRE' && child.dataset.vi === '1') copy.dataset.vi = '1'
         if (tag === 'PRE' && /^[a-z]+$/.test(child.dataset.lang || '')) {
           copy.dataset.lang = child.dataset.lang
         }
@@ -213,6 +299,7 @@
             }
           })
         }
+        if (tag === 'PRE') placeElement(copy, child.dataset)
         if (SIZE_STYLES[tag] && child.style) {
           const size = child.style.getPropertyValue(SIZE_STYLES[tag])
           if (PIXELS.test(size)) copy.style.setProperty(SIZE_STYLES[tag], size)
@@ -220,8 +307,12 @@
         // A table that fills the note and sizes its columns to their text
         // (the Expand toggle in "Table options").
         if (tag === 'TABLE' && child.getAttribute('data-expand') === '1') copy.setAttribute('data-expand', '1')
+        // A to-do line: a checkbox on its left, crossed out when checked.
+        if (TODO_TAGS.test(tag) && /^[01]$/.test(child.getAttribute('data-todo') || '')) {
+          copy.setAttribute('data-todo', child.getAttribute('data-todo'))
+        }
         copyChildren(child, copy)
-        to.appendChild(copy)
+        into.appendChild(copy)
       })
     }
     const root = target.createElement('div')
@@ -236,15 +327,19 @@
   //        section has fields of its own>" [data-block-from="<type id>"]
   //        data-block-schema="<the type's fields, JSON>"
   //        data-block-records="[{ id, v: { <field id>: text },
-  //                                    h: { <field id>: rich text HTML } }], JSON">
+  //                                    h: { <field id>: rich text HTML } }], JSON"
+  //        [data-block-view='{ "w": { <field id>: px }, "h": px }']>
   // The schema is a snapshot of the type, so the section still shows if the
   // type is deleted or the note goes to someone without it. Both JSON parts
   // pass through these cleaners. Plain values (v) are drawn as text only;
   // rich text values (h, from Rich text fields) go through sanitizeField.
   // "list" fields of older notes are now Rich text, their lines a bulleted list.
-  const BLOCK_FIELD_TYPES = ['text', 'long', 'datetime', 'choice', 'number', 'checkbox']
+  const BLOCK_FIELD_TYPES = ['text', 'long', 'datetime', 'choice', 'number', 'checkbox', 'function']
   const BLOCK_LAYOUTS = ['card', 'table', 'form']
   const BLOCK_WRAPS = ['words', 'anywhere', 'none']
+  // The most records a section holds (note-blocks.js says so before adding
+  // more, so nothing is dropped without a word).
+  const BLOCK_MAX_RECORDS = 50000
   const str = (value, max = 100000) => (typeof value === 'string' ? value.slice(0, max) : '')
   const parseJson = (text) => {
     try {
@@ -278,6 +373,8 @@
           // Line wrapping of short and long text: between words (the default),
           // anywhere (long strings), or not at all.
           wrap: BLOCK_WRAPS.includes(f.wrap) ? f.wrap : 'words',
+          // A Function field's formula (note-formulas.js), as typed.
+          formula: str(f.formula, 2000),
         })),
     }
   }
@@ -289,7 +386,7 @@
   // read and redraw, and the same value always cleans the same way. A clean
   // result is remembered as cleaning to itself, so checking it again is free.
   const fieldCache = new Map()
-  const FIELD_CACHE_MAX = 20000
+  const FIELD_CACHE_MAX = 200000
   function sanitizeField(html, { keepStyles = true } = {}) {
     const raw = String(html || '')
     if (raw.length > 200000) return sanitizeFieldNow(raw, keepStyles)
@@ -304,7 +401,7 @@
   }
   function sanitizeFieldNow(html, keepStyles) {
     const doc = new DOMParser().parseFromString(String(html || ''), 'text/html')
-    doc.querySelectorAll('[data-block-section], [data-filter-table]').forEach((el) => el.remove())
+    doc.querySelectorAll('[data-block-section], [data-filter-table], [data-tool]').forEach((el) => el.remove())
     doc.querySelectorAll('[data-callout]').forEach((el) => el.removeAttribute('data-callout'))
     doc.querySelectorAll('table').forEach((table) => {
       table.replaceWith(
@@ -347,7 +444,7 @@
       .map((f) => f.id)
     return (Array.isArray(raw) ? raw : [])
       .filter((r) => r && typeof r === 'object' && typeof r.id === 'string' && r.id)
-      .slice(0, 5000)
+      .slice(0, BLOCK_MAX_RECORDS)
       .map((r) => {
         const v = {}
         if (r.v && typeof r.v === 'object') {
@@ -383,6 +480,24 @@
       })
   }
 
+  // How a section is shown: its column widths (px, by field id) and its
+  // height (px), both set by dragging. '' when neither is set.
+  function cleanBlockView(raw) {
+    const view = raw && typeof raw === 'object' ? raw : {}
+    const w = {}
+    if (view.w && typeof view.w === 'object') {
+      Object.entries(view.w)
+        .slice(0, 100)
+        .forEach(([id, value]) => {
+          const width = Math.round(Number(value))
+          if (width >= 30 && width <= 2000) w[str(id, 100)] = width
+        })
+    }
+    const h = Math.round(Number(view.h))
+    const out = { ...(Object.keys(w).length ? { w } : {}), ...(h >= 60 && h <= 4000 ? { h } : {}) }
+    return Object.keys(out).length ? JSON.stringify(out) : ''
+  }
+
   function blockShell(fields, doc = document) {
     const shell = doc.createElement('div')
     shell.className = 'note-command note-block-section'
@@ -395,11 +510,213 @@
     if (fields.blockFrom) shell.dataset.blockFrom = str(fields.blockFrom, 100)
     shell.dataset.blockSchema = JSON.stringify(schema)
     shell.dataset.blockRecords = JSON.stringify(cleanBlockRecords(parseJson(fields.blockRecords), parseJson(fields.blockSchema)))
+    const view = cleanBlockView(parseJson(fields.blockView))
+    if (view) shell.dataset.blockView = view
     shell.textContent = schema.name
-    return shell
+    return placeElement(shell, fields)
   }
 
   const blockSectionsIn = (root) => root.querySelectorAll('.note-block-section')
+
+  // ─── Tools ──────────────────────────────────────────────────────────
+  // A tool from the Tools tab (note-tools.js draws it, in a frame):
+  //   <div data-tool="<its folder>" data-tool-title="Number converter"
+  //        data-tool-values='[["decimal", "4688"], …]'   what was typed, in order
+  //        data-tool-bind='{ "<field>": { "id": "var-…", "name": "port" } }'
+  //        data-tool-height="320">   set by dragging its corner
+  // A bound field takes the note variable's value. The title is kept so the
+  // block still says what it was without the tool.
+  const TOOL_ID = /^[A-Za-z0-9][\w.-]{0,99}$/
+  function cleanToolValues(raw) {
+    return (Array.isArray(raw) ? raw : [])
+      .filter((p) => Array.isArray(p) && typeof p[0] === 'string' && p[0] && typeof p[1] === 'string')
+      .slice(0, 100)
+      .map(([key, value]) => [str(key, 100), str(value)])
+  }
+  function cleanToolBind(raw) {
+    const out = {}
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+    Object.entries(raw)
+      .slice(0, 100)
+      .forEach(([key, v]) => {
+        if (key && v && typeof v === 'object' && /^[\w-]{1,60}$/.test(String(v.id || ''))) out[str(key, 100)] = { id: String(v.id), name: str(v.name, 200) }
+      })
+    return out
+  }
+  function toolShell(fields, doc = document) {
+    const id = String(fields.tool || '')
+    if (!TOOL_ID.test(id)) return null
+    const shell = doc.createElement('div')
+    shell.className = 'note-command note-tool'
+    shell.setAttribute('contenteditable', 'false')
+    shell.dataset.tool = id
+    shell.dataset.toolTitle = str(fields.toolTitle, 200).trim() || id
+    const values = cleanToolValues(parseJson(fields.toolValues))
+    if (values.length) shell.dataset.toolValues = JSON.stringify(values)
+    const bind = cleanToolBind(parseJson(fields.toolBind))
+    if (Object.keys(bind).length) shell.dataset.toolBind = JSON.stringify(bind)
+    // A height set by dragging the block's corner (none: fits the tool).
+    const height = Math.round(Number(fields.toolHeight))
+    if (height >= 60 && height <= 4000) shell.dataset.toolHeight = String(height)
+    shell.textContent = shell.dataset.toolTitle
+    return placeElement(shell, fields)
+  }
+  // ─── The width and place of cards, sections, tools, boxes… ──────────
+  // Set with the handle in an element's bottom right corner (note-elements.js):
+  //   data-el-width="420"            px; none: as wide as the note
+  //   data-el-align="center|right"   none: on the left
+  //   data-el-height="200"           px; none: as tall as what's in it. Not
+  //                                  for sections, tools and drawings, which
+  //                                  keep a height of their own.
+  // The width is also in the element's style, so it shows wherever the note
+  // is drawn. (An image's width is its width attribute, and it goes where its
+  // paragraph is aligned.)
+  function placeElement(el, { elWidth, elAlign, elHeight }) {
+    const set = (name, value, min, style) => {
+      const px = Math.round(Number(value))
+      if (px >= min && px <= 4000) {
+        el.dataset[name] = String(px)
+        el.style.setProperty(style, `${px}px`)
+      } else {
+        delete el.dataset[name]
+        el.style.removeProperty(style)
+      }
+    }
+    set('elWidth', elWidth, 60, 'width')
+    set('elHeight', el.matches('.note-block-section, .note-tool, .note-drawing') ? 0 : elHeight, 40, '--el-height')
+    if (!el.getAttribute('style')) el.removeAttribute('style')
+    if (/^(center|right)$/.test(elAlign || '')) el.dataset.elAlign = elAlign
+    else delete el.dataset.elAlign
+    return el
+  }
+
+  // ─── Columns (note-columns.js draws them) ───────────────────────────
+  // A row of two to four columns, each with its share of the width (percent)
+  // and anything a note can hold but more columns and sticky notes:
+  //   <div class="note-columns" data-columns="2">
+  //     <div class="note-column" data-share="60">…</div> …</div>
+  const MAX_COLUMNS = 4
+  function columnsShell(shares, doc = document) {
+    const row = doc.createElement('div')
+    row.className = 'note-columns'
+    row.dataset.columns = String(shares.length)
+    shares.forEach((value) => {
+      const col = doc.createElement('div')
+      const share = Number(value)
+      col.className = 'note-column'
+      col.dataset.share = String(share >= 5 && share <= 95 ? Math.round(share * 10) / 10 : 50)
+      col.style.flexGrow = col.dataset.share
+      row.append(col)
+    })
+    return row
+  }
+  const drawColumns = (root) => window.NoteColumns && window.NoteColumns.draw(root)
+  // The note's lines and blocks in order, those in columns too.
+  const linesIn = (root) =>
+    [...root.children].flatMap((el) =>
+      el.matches('.note-columns') ? [...el.querySelectorAll(':scope > .note-column > *')] : [el],
+    )
+  // Inside something that can't be typed in (a card, but not its text field).
+  const isLocked = (el) => {
+    const at = el.closest('[contenteditable]')
+    return Boolean(at && at.getAttribute('contenteditable') === 'false')
+  }
+
+  const toolBlocksIn = (root) => root.querySelectorAll('.note-tool[data-tool]')
+
+  // ─── Sticky notes and drawings (note-canvas.js draws them) ──────────
+  // A sticky note floats over the note at a place of its own, with rich text
+  // in it:
+  //   <div class="note-sticky" data-sticky="yellow|green|blue|pink|purple"
+  //        data-x="40" data-y="120" [data-w="260"] [data-h="180"]>…</div>
+  // (x, y: pixels from the top left of the note's text; w, h: set by
+  // resizing it.) Its bar (color, delete) is drawn on screen and never saved.
+  // It belongs to the line or block it was put beside, and goes where that
+  // goes: data-line="4" data-line-y="12" is 12 pixels below the top of the
+  // note's fifth line (of linesIn, sticky notes not counted). While the note
+  // is open the line itself is kept, in stickyLines; y is for a sticky note
+  // with no line yet (older notes). data-out="-300": 300 pixels left of the
+  // note's right side (above 0: past it, with Expand off). It goes by that,
+  // not by x, so it moves with the edge that sets the note's width.
+  const STICKY_COLORS = ['yellow', 'green', 'blue', 'pink', 'purple']
+  const px = (value, min, max) => {
+    const n = Math.round(Number(value))
+    return Number.isFinite(n) && n >= min && n <= max ? String(n) : null
+  }
+  function stickyShell(fields, doc = document) {
+    const box = doc.createElement('div')
+    box.className = 'note-sticky'
+    box.dataset.sticky = STICKY_COLORS.includes(fields.sticky) ? fields.sticky : 'yellow'
+    box.dataset.x = px(fields.x, 0, 20000) || '0'
+    box.dataset.y = px(fields.y, 0, 100000) || '0'
+    const w = px(fields.w, 80, 2000)
+    const h = px(fields.h, 40, 4000)
+    if (w) box.dataset.w = w
+    if (h) box.dataset.h = h
+    const out = px(fields.out, -20000, 20000)
+    if (out) box.dataset.out = out
+    const line = px(fields.line, 0, 100000)
+    const lineY = px(fields.lineY, -100000, 100000)
+    if (line && lineY) Object.assign(box.dataset, { line, lineY })
+    return box
+  }
+  const stickyLines = new WeakMap() // sticky note → { line, y }
+  const anchorLines = (root) => linesIn(root).filter((el) => !el.matches('.note-sticky'))
+  // Finds each sticky note's line, in a note just drawn from its saved HTML
+  // (before anything is added to it).
+  function findStickyLines(root) {
+    const boxes = root.querySelectorAll('.note-sticky[data-line]')
+    if (!boxes.length) return
+    const lines = anchorLines(root)
+    boxes.forEach((box) => {
+      const line = lines[Number(box.dataset.line)]
+      if (line) stickyLines.set(box, { line, y: Number(box.dataset.lineY) })
+    })
+  }
+  // A drawing is a block of pen strokes, kept as points so it can be drawn
+  // on again:
+  //   <div class="note-command note-drawing" data-drawing="1" data-h="400"
+  //        data-strokes='[{ "c": "#e7ecf3", "w": 3, "p": [x, y, x, y, …] }]'>
+  // Points are on a canvas 1000 wide and data-h high, scaled to the note.
+  // (Strokes can reach past it, so making a drawing smaller loses nothing.)
+  const DRAW_MAX_POINTS = 400000
+  function cleanStrokes(raw) {
+    if (!Array.isArray(raw)) return []
+    let points = 0
+    const out = []
+    for (const s of raw.slice(0, 5000)) {
+      if (!s || typeof s !== 'object' || !Array.isArray(s.p)) continue
+      const p = []
+      for (let i = 0; i + 1 < s.p.length && points < DRAW_MAX_POINTS; i += 2, points++) {
+        const x = Number(s.p[i])
+        const y = Number(s.p[i + 1])
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+        p.push(Math.round(Math.min(5000, Math.max(-4000, x)) * 10) / 10, Math.round(Math.min(8000, Math.max(-4000, y)) * 10) / 10)
+      }
+      if (!p.length) continue
+      const w = Number(s.w)
+      out.push({ c: /^#[0-9a-f]{6}$/i.test(s.c) ? s.c.toLowerCase() : '#888888', w: Number.isFinite(w) ? Math.min(60, Math.max(0.5, w)) : 3, p })
+    }
+    return out
+  }
+  function drawingShell(fields, doc = document) {
+    const shell = doc.createElement('div')
+    shell.className = 'note-command note-drawing'
+    shell.setAttribute('contenteditable', 'false')
+    shell.dataset.drawing = '1'
+    const height = Number(px(fields.h, 80, 4000) || 400)
+    shell.dataset.h = String(height)
+    const strokes = cleanStrokes(parseJson(fields.strokes))
+    shell.dataset.strokes = JSON.stringify(strokes)
+    shell.textContent = 'Drawing'
+    return placeElement(shell, fields)
+  }
+  const drawCanvas = (root) => {
+    if (window.NoteCanvas) window.NoteCanvas.draw(root)
+  }
+  const drawTools = (root, options) => {
+    if (window.NoteTools) window.NoteTools.draw(root, options)
+  }
 
   // ─── Filter tables (older notes) ────────────────────────────────────
   // Notes once held "filter tables", saved as
@@ -415,7 +732,7 @@
   }
   function cleanFilterRows(raw, width) {
     const out = []
-    ;(Array.isArray(raw) ? raw : []).slice(0, 5000).forEach((row) => {
+    ;(Array.isArray(raw) ? raw : []).slice(0, BLOCK_MAX_RECORDS).forEach((row) => {
       if (!Array.isArray(row)) return
       const cells = row.slice(0, width).map((c) => (typeof c === 'string' ? c : c == null ? '' : String(c)).trim().slice(0, 10000))
       if (!cells[0]) return
@@ -460,7 +777,7 @@
       if (fields[field] !== undefined) shell.dataset[field] = String(fields[field])
     })
     shell.textContent = String(fields.title || '')
-    return shell
+    return placeElement(shell, fields)
   }
 
   // An environment variable in the note: which variable (its id in the note's
@@ -674,10 +991,13 @@
   const termLinksIn = (root) => root.querySelectorAll('a.note-term[data-term-id]')
 
   function drawReferences() {
+    drawColumns(editor)
     cardsIn(editor).forEach(drawCard)
     termLinksIn(editor).forEach(drawTermLink)
     if (window.NoteVars) window.NoteVars.draw(editor)
     blockSectionsIn(editor).forEach(drawBlockSection)
+    drawTools(editor)
+    drawCanvas(editor)
     drawCodeBlocks()
   }
 
@@ -687,6 +1007,8 @@
   // textarea laid exactly over it, so typing is plain text with the textarea's
   // own undo, and the colors come from highlightCode() like everywhere else.
   // Older notes' plain code blocks are read the same way, as "Other".
+  // data-vi="1": the block is in Vi Mode (notes-vi.js), and the note keeps
+  // only what was written with :w.
   const CODE_LANGS = [
     ['auto', 'Auto'],
     ['bash', 'Bash'],
@@ -701,7 +1023,7 @@
   const resolveCodeLang = (lang, text) =>
     window.NoteCodeLang ? window.NoteCodeLang.resolve(lang, text) : lang === 'auto' ? 'generic' : lang
 
-  const codeBlocksIn = (root) => root.querySelectorAll(':scope > pre.note-code')
+  const codeBlocksIn = (root) => root.querySelectorAll(':scope > pre.note-code, .note-column > pre.note-code')
 
   // The text of a stored or pasted <pre>, with <br> line breaks as newlines.
   function preText(pre) {
@@ -732,7 +1054,8 @@
   function drawCodeBlock(pre, { sealed: lockedAs, nodeId } = {}) {
     const text = preText(pre)
     const lang = isCodeLang(pre.dataset.lang) ? pre.dataset.lang : 'auto'
-    pre.className = 'note-code'
+    const vi = pre.dataset.vi === '1'
+    pre.className = vi ? 'note-code vi' : 'note-code'
     pre.dataset.lang = lang
     pre.setAttribute('contenteditable', 'false')
     pre.innerHTML = `
@@ -744,18 +1067,21 @@
           ).join('')}
         </select>
         <span class="note-command-spacer"></span>
+        <button aria-pressed="${vi}" class="btn secondary sm note-code-vi" title="Vi Mode: edit this block like vi. Only what you write with :w is kept, and :q leaves" type="button">Vi</button>
         <button class="btn secondary sm note-code-copy" type="button">Copy</button>
         <button aria-label="Remove this code block" class="note-command-remove note-code-remove" title="Remove code block" type="button">×</button>
       </div>
       <div class="note-code-body">
         <pre aria-hidden="true" class="cmd note-code-view"><code></code></pre>
-        <textarea aria-label="Code" class="note-code-input" rows="1" placeholder="Type or paste code… (press Enter twice or Esc to leave the block)" spellcheck="false"></textarea>
-      </div>`
+        <textarea aria-label="Code" class="note-code-input" rows="1" placeholder="${vi ? 'Vi Mode: i to type, Esc, then :wq to save and leave' : 'Type or paste code… (press Esc to leave the block)'}" spellcheck="false"></textarea>
+      </div>
+      <div class="note-code-vi-bar" aria-live="polite" hidden></div>`
     const input = pre.querySelector('.note-code-input')
     input.value = text
     const sealed = lockedAs === undefined ? isSealed(selectedId) : lockedAs
     input.readOnly = sealed
     pre.querySelector('.note-code-lang').disabled = sealed
+    pre.querySelector('.note-code-vi').disabled = sealed
     renderCodeView(pre, nodeId)
   }
 
@@ -765,10 +1091,11 @@
   // boxes stay where they are.
   function liftCodeBlocks() {
     editor.querySelectorAll('pre').forEach((pre) => {
-      if (pre.parentElement === editor || pre.classList.contains('note-code')) return
+      const host = columnOf(pre) || editor
+      if (pre.parentElement === host || pre.classList.contains('note-code')) return
       if (pre.closest('.note-code, .note-command, .note-callout, li, td, th, blockquote')) return
       let node = pre
-      while (node.parentElement && node.parentElement !== editor) {
+      while (node.parentElement && node.parentElement !== host) {
         const parent = node.parentElement
         const rest = parent.cloneNode(false)
         while (node.nextSibling) rest.append(node.nextSibling)
@@ -783,7 +1110,7 @@
   function drawCodeBlocks() {
     liftCodeBlocks()
     const drawn = []
-    editor.querySelectorAll(':scope > pre').forEach((pre) => {
+    editor.querySelectorAll(':scope > pre, .note-column > pre').forEach((pre) => {
       if (pre.querySelector(':scope > .note-code-head')) return
       drawCodeBlock(pre)
       drawn.push(pre)
@@ -799,8 +1126,9 @@
     if (!selection || !selection.isCollapsed) return null
     const range = selection.getRangeAt(0)
     let block = range.startContainer
-    while (block && block.parentNode !== editor) block = block.parentNode
-    if (!block || block === editor) return null
+    const host = hostOf(block)
+    while (block && block.parentNode !== host) block = block.parentNode
+    if (!block) return null
     let next = up ? block.previousSibling : block.nextSibling
     while (next && next.nodeType === Node.TEXT_NODE && !next.data.trim()) next = up ? next.previousSibling : next.nextSibling
     if (!next || next.nodeType !== Node.ELEMENT_NODE || !next.matches('pre.note-code')) return null
@@ -863,11 +1191,12 @@
       rememberSelection()
     } else if (selection) {
       let block = selection.anchorNode
-      while (block && block.parentNode !== editor) block = block.parentNode
+      const host = hostOf(block)
+      while (block && block.parentNode !== host) block = block.parentNode
       if (
         block &&
         block.nodeType === Node.ELEMENT_NODE &&
-        block.matches('p, h1, h2, h3, h4, h5, h6, blockquote, div:not(.note-command)') &&
+        block.matches('p, h1, h2, h3, h4, h5, h6, blockquote, div:not(.note-command, .note-sticky)') &&
         block.textContent.trim()
       ) {
         text = block.innerText.replace(/\n$/, '')
@@ -885,8 +1214,10 @@
     const pre = document.createElement('pre')
     pre.dataset.lang = 'auto'
     pre.textContent = text
-    // keepEdgesEditable() adds a paragraph after it only if nothing follows.
-    replaceCaretBlock(pre.outerHTML)
+    // With text in it, an empty line goes after it: the browser would join it
+    // to a line of text that follows. (Otherwise keepEdgesEditable() adds one
+    // if nothing follows.)
+    replaceCaretBlock(pre.outerHTML + (text ? '<p><br></p>' : ''))
     const [added] = drawCodeBlocks()
     keepEdgesEditable()
     afterEdit()
@@ -912,7 +1243,7 @@
       next.innerHTML = '<br>'
       block.after(next)
     }
-    editor.focus()
+    hostOf(block).focus()
     const range = document.createRange()
     range.selectNodeContents(next)
     range.collapse(true)
@@ -921,31 +1252,17 @@
   }
 
   // Keys inside a code block: Tab indents, and the arrow keys leave the block
-  // from its first or last line, so it never traps the caret. Enter on an empty
-  // last line (Enter twice at the end), Ctrl+Enter and Escape also leave it.
+  // from its first or last line, so it never traps the caret. Escape leaves it
+  // too; Enter always adds a line to the code.
   function codeBlockKeydown(e) {
     const input = e.target
     const block = input.closest('pre.note-code')
     const ctrl = e.ctrlKey || e.metaKey
-    const atEmptyLastLine =
-      input.selectionStart === input.selectionEnd &&
-      input.selectionEnd === input.value.length &&
-      input.value.endsWith('\n')
     if (ctrl && e.key.toLowerCase() === 's') {
       e.preventDefault()
       flush()
-    } else if (
-      e.key === 'Escape' ||
-      (e.key === 'Enter' && ctrl) ||
-      (e.key === 'Enter' && !e.shiftKey && !e.altKey && !input.readOnly && atEmptyLastLine)
-    ) {
+    } else if (e.key === 'Escape') {
       e.preventDefault()
-      // The empty line that Enter would have left behind is not part of the code.
-      if (atEmptyLastLine && !input.readOnly) {
-        input.value = input.value.replace(/\n$/, '')
-        renderCodeView(block)
-        markDirty()
-      }
       exitCodeBlock(block)
     } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       const up = e.key === 'ArrowUp'
@@ -959,7 +1276,7 @@
         focusCode(next, up)
         return
       }
-      editor.focus()
+      hostOf(block).focus()
       const range = document.createRange()
       range.selectNodeContents(next)
       range.collapse(up ? false : true)
@@ -969,7 +1286,7 @@
 
   // ─── Dialog ─────────────────────────────────────────────────────────
   // Resolves to true (or the typed text with `input`), or null when cancelled.
-  function ask({ title, message = '', confirmText = 'OK', danger = false, input, extra, validate, alertOnly = false }) {
+  function ask({ title, message = '', confirmText = 'OK', cancelText = 'Cancel', danger = false, input, extra, validate, alertOnly = false }) {
     const overlay = $('notes-ask')
     const field = $('notes-ask-input')
     const ok = $('notes-ask-ok')
@@ -983,6 +1300,7 @@
     field.hidden = input === undefined
     field.value = input === undefined ? '' : input
     ok.textContent = confirmText
+    cancel.textContent = cancelText
     ok.classList.toggle('danger', danger)
     cancel.style.display = alertOnly ? 'none' : ''
     overlay.classList.add('open')
@@ -1177,6 +1495,42 @@
     showNoteTotal()
   }
 
+  // Another tab of this browser changed the notes: take them over, staying on
+  // the note open here. What was typed here and isn't saved yet is kept and
+  // saved into them. (A tab out of sight does it when it's shown again.)
+  let changedElsewhere = false
+  function takeElsewhere() {
+    if (!changedElsewhere) return
+    changedElsewhere = false
+    if (window.NoteBlocks && window.NoteBlocks.commitPending) window.NoteBlocks.commitPending()
+    if (dirty) captureEditor()
+    const before = selectedNode()
+    const at = { tomeId, selectedId, scroll: editor.scrollTop }
+    tomes = []
+    loadNotes()
+    const tome = tomes.find((t) => t.id === at.tomeId)
+    if (tome && tome.id !== tomeId) useTome(tome)
+    if (tome && locate(at.selectedId)) selectedId = at.selectedId
+    const now = selectedNode()
+    renderTabs()
+    renderTree()
+    if (dirty && before && now && now.id === before.id) {
+      now.html = before.html
+      flush()
+    } else {
+      clearTimeout(saveTimer)
+      dirty = false
+      const inBranchView = Boolean(editor.closest('.notes-branch'))
+      const same = before && now && before.id === now.id && before.html === now.html && before.name === now.name
+      if (!same || inBranchView) {
+        showSelected()
+        editor.scrollTop = at.scroll
+      }
+    }
+    applySealState()
+    notesChanged()
+  }
+
   // The "N notes  +A -D" line at the foot of the note tree: every node in
   // every tome, and how many were added and deleted since the last import of
   // tomes (or since the count first appeared), the same way Spells counts its
@@ -1359,6 +1713,7 @@
     codeBlocksIn(editor).forEach((block) => {
       block.querySelector('.note-code-input').readOnly = Boolean(seal)
       block.querySelector('.note-code-lang').disabled = Boolean(seal)
+      block.querySelector('.note-code-vi').disabled = Boolean(seal)
     })
     // No banner: the lock after the note's name (note-branch.js) shows the
     // seal, and clicking it unseals with the hidden Unseal button below.
@@ -1379,17 +1734,17 @@
     const at = locate(selectedId)
     const siblingLocked = listLocked(parentIdOf(at))
     const childLocked = at ? isSealed(at.node.id) : siblingLocked
-    const why = (locked) => (locked ? ' (archived)' : '')
+    const why = (locked) => (locked ? ': not in an archived branch' : '')
     const add = $('notes-add-node')
     add.disabled = siblingLocked
-    add.title = `Add a node after the selected one${why(siblingLocked)}`
+    add.title = `Add a node after the selected one (Alt+N or Ctrl+Shift+N)${why(siblingLocked)}`
     const child = $('notes-add-child')
     child.disabled = childLocked
-    child.title = `Add a node inside the selected one${why(childLocked)}`
+    child.title = `Add a node inside the selected one (Alt+M or Ctrl+Shift+M)${why(childLocked)}`
     $('notes-empty-add').disabled = listLocked(null)
     const fromTemplate = $('notes-add-template')
     fromTemplate.disabled = siblingLocked
-    fromTemplate.title = `Add a node made from a note preset after the selected one${why(siblingLocked)}`
+    fromTemplate.title = `Add a node made from a note preset after the selected one (Alt+P or Ctrl+Shift+P)${why(siblingLocked)}`
     // A sealed node, or one with a sealed branch inside it, can't be deleted.
     const remove = $('notes-delete-node')
     const deleteLocked = at ? isSealed(at.node.id) || hasSeal(at.node) : true
@@ -1470,7 +1825,7 @@
     // nothing is taken off again, so it isn't saved.
     editor.querySelectorAll('[style*="font-"]').forEach((node) => {
       const parent = node.parentElement
-      if (!parent || (node.closest('[contenteditable="false"]') && !node.closest('.nb-rich'))) return
+      if (!parent || isLocked(node)) return
       let changed = false
       ;['font-size', 'font-family'].forEach((prop) => {
         if (!node.style.getPropertyValue(prop)) return
@@ -1486,6 +1841,11 @@
       if (value !== 'transparent' && value !== 'rgba(0,0,0,0)') return
       node.style.removeProperty('background-color')
       if (!node.getAttribute('style').trim()) node.removeAttribute('style')
+    })
+    editor.querySelectorAll('.note-column').forEach((col) => {
+      if (!col.firstChild || (col.childNodes.length === 1 && col.firstChild.nodeName === 'BR')) col.replaceChildren(paragraph())
+      if (col.firstElementChild && col.firstElementChild.matches('table')) col.prepend(paragraph())
+      if (col.lastElementChild && col.lastElementChild.matches('hr, table')) col.append(paragraph())
     })
     if (!editor.firstChild) editor.appendChild(paragraph())
     // A note may start with a block (Backspace or Delete on an empty first
@@ -1503,7 +1863,26 @@
   function serializeEditor() {
     // Template sections keep records being typed into in memory for a moment.
     if (window.NoteBlocks && window.NoteBlocks.commitPending) window.NoteBlocks.commitPending()
+    if (window.NoteCanvas) window.NoteCanvas.settle(editor)
     const copy = editor.cloneNode(true)
+    const boxes = [...editor.querySelectorAll('.note-sticky')]
+    const lines = boxes.length ? anchorLines(editor) : []
+    const saved = boxes.map((box) => {
+      const at = stickyLines.get(box)
+      return at && lines.includes(at.line) ? { line: String(lines.indexOf(at.line)), lineY: String(Math.round(at.y)) } : null
+    })
+    const copies = [...copy.querySelectorAll('.note-sticky')]
+    toShells(copy, [...codeBlocksIn(editor)])
+    copies.forEach((box, i) => saved[i] && Object.assign(box.dataset, saved[i]))
+    return copy.innerHTML
+  }
+
+  // A copy of the editor's contents as the note saves them: cards, term
+  // links, variable chips and template sections as their shells, and code
+  // blocks as <pre> with their text (`live`: the editor's own code blocks
+  // that the copy's are copies of, in order, since a textarea's typed text
+  // isn't copied with it).
+  function toShells(copy, live) {
     cardsIn(copy).forEach((card) => {
       const shell = cardShell(card.dataset)
       shell.removeAttribute('contenteditable')
@@ -1516,15 +1895,41 @@
       shell.removeAttribute('contenteditable')
       section.replaceWith(shell)
     })
-    // A textarea's typed text isn't copied by cloneNode, so read the live one.
-    const live = [...codeBlocksIn(editor)]
+    copy.querySelectorAll('.note-columns').forEach((row) => {
+      row.removeAttribute('contenteditable')
+      ;[...row.children].forEach((el) => (el.matches('.note-column') ? el.removeAttribute('contenteditable') : el.remove()))
+      row.dataset.columns = String(row.children.length)
+    })
+    toolBlocksIn(copy).forEach((block) => {
+      const shell = toolShell(block.dataset)
+      if (shell) shell.removeAttribute('contenteditable')
+      block.replaceWith(shell || '')
+    })
+    copy.querySelectorAll('.note-drawing[data-drawing]').forEach((block) => {
+      const shell = drawingShell(block.dataset)
+      shell.removeAttribute('contenteditable')
+      block.replaceWith(shell)
+    })
+    copy.querySelectorAll('.note-sticky').forEach((box) => {
+      box.querySelectorAll('[data-sticky-bar]').forEach((bar) => bar.remove())
+      box.removeAttribute('style')
+      box.removeAttribute('contenteditable')
+      // (Which line it belongs to is only true of the whole note:
+      // serializeEditor adds it.)
+      delete box.dataset.line
+      delete box.dataset.lineY
+    })
     codeBlocksIn(copy).forEach((block, index) => {
       const pre = document.createElement('pre')
       pre.dataset.lang = block.dataset.lang
-      pre.textContent = live[index].querySelector('.note-code-input').value
+      if (block.dataset.vi === '1') pre.dataset.vi = '1'
+      placeElement(pre, block.dataset)
+      const input = live[index] && live[index].querySelector('.note-code-input')
+      // A Vi block keeps what was last written (:w), not what is being typed.
+      const written = live[index] && window.NoteVi ? window.NoteVi.savedText(live[index]) : undefined
+      pre.textContent = written !== undefined ? written : input ? input.value : block.textContent
       block.replaceWith(pre)
     })
-    return copy.innerHTML
   }
 
   function captureEditor() {
@@ -1535,6 +1940,7 @@
   function flush() {
     clearTimeout(saveTimer)
     if (!dirty) return
+    if (changedElsewhere) return takeElsewhere()
     captureEditor()
     if (persist()) dirty = false
     updateWordCount()
@@ -1550,7 +1956,7 @@
 
   function updateWordCount() {
     // Only what you wrote: a card's labels and code are not your words.
-    const words = [...editor.children]
+    const words = linesIn(editor)
       .filter((el) => !el.matches('.note-command, pre.note-code'))
       .map((el) => el.innerText)
       .join(' ')
@@ -1577,6 +1983,7 @@
     }
     titleInput.value = node.name
     editor.innerHTML = sanitize(node.html)
+    findStickyLines(editor)
     drawReferences()
     keepEdgesEditable()
     fixTableSizes()
@@ -1589,6 +1996,7 @@
     drawTitleStar()
     // Branch view (note-branch.js) moves the editor to this note's section.
     if (window.NoteBranch) window.NoteBranch.sync()
+    if (window.NoteCanvas) window.NoteCanvas.settle(editor)
   }
 
   // Entries may have changed while another page was open.
@@ -1617,7 +2025,10 @@
       const rows = parseJson(table.dataset.ftRows)
       return `${(parseJson(table.dataset.ftColumns) || []).join(' ')} ${(Array.isArray(rows) ? rows : []).map((r) => (Array.isArray(r) ? r.join(' ') : '')).join(' ')}`
     })
-    return `${node.name} ${(node.tags || []).join(' ')} ${doc.body.textContent} ${cards.join(' ')} ${blocks.join(' ')} ${filterTables.join(' ')}`.toLowerCase()
+    const toolValues = [...doc.querySelectorAll('[data-tool]')].map((block) =>
+      cleanToolValues(parseJson(block.dataset.toolValues)).map(([, value]) => value).join(' '),
+    )
+    return `${node.name} ${(node.tags || []).join(' ')} ${doc.body.textContent} ${cards.join(' ')} ${blocks.join(' ')} ${filterTables.join(' ')} ${toolValues.join(' ')}`.toLowerCase()
   }
 
   // ─── Matches in the open note ───────────────────────────────────────
@@ -1626,7 +2037,7 @@
   // Field values can't be painted that way, so a matching field gets a class,
   // which serializeEditor drops along with the rest of the card's markup.
   const MATCH_SKIP =
-    'button, select, input, .note-command-label, .note-command-open, .note-command-gone, .nb-label, .nb-sizer, .nb-count, .nb-design'
+    'button, select, input, .note-command-label, .note-command-open, .note-command-gone, .nb-label, .nb-sizer, .nb-count, .nb-design, .nb-windowed tbody'
   const MATCH_BLOCK = 'p, div, li, td, th, pre, blockquote, h1, h2, h3, h4, h5, h6'
   let matches = []
   let matchIndex = 0
@@ -1702,14 +2113,33 @@
         '.note-command input[data-var]:not([type="checkbox"]), .note-command select[data-var], .note-block-section [data-nb]:not([type="checkbox"]):not(.nb-rich)',
       )
       .forEach((field) => {
-        if (!inField.test(field.value)) return
+        if (field.closest('.nb-windowed') || !inField.test(field.value)) return
         const range = document.createRange()
         range.selectNode(field)
         found.push({ range, field })
       })
+    // A long table's rows, drawn or not (note-blocks.js).
+    if (window.NoteBlocks) {
+      blockSectionsIn(editor).forEach((section) => {
+        const rows = window.NoteBlocks.findRows(section, regex)
+        if (!rows.length) return
+        const range = document.createRange()
+        range.selectNode(section.querySelector('.nb-windowed tbody'))
+        range.collapse(true)
+        // (One by one: there can be more than fit in a call.)
+        rows.forEach((row) => found.push({ range, row }))
+      })
+    }
     return found.sort((a, b) =>
       a.range.compareBoundaryPoints(Range.START_TO_START, b.range),
     )
+  }
+
+  // Where a match is now. One in a long table's row (match.row) is only on
+  // the page while that row is drawn.
+  function placeOf(match) {
+    if (!match.row) return match
+    return (window.NoteBlocks && window.NoteBlocks.placeMatch(match.row)) || {}
   }
 
   function paintMatches() {
@@ -1717,14 +2147,14 @@
       field.classList.remove('note-match-field', 'current')
     })
     const current = matches[matchIndex]
-    matches.forEach((match) => {
-      if (match.field) {
-        match.field.classList.add('note-match-field')
-        match.field.classList.toggle('current', match === current)
-      }
+    const places = new Map(matches.map((match) => [match, placeOf(match)]))
+    places.forEach(({ field }, match) => {
+      if (!field) return
+      field.classList.add('note-match-field')
+      if (match === current) field.classList.add('current')
     })
     if (!window.Highlight || !CSS.highlights) return
-    const ranges = (list) => list.filter((m) => !m.field).map((m) => m.range)
+    const ranges = (list) => list.map((m) => places.get(m)).filter((p) => p.range && !p.field).map((p) => p.range)
     CSS.highlights.set(
       'notes-match',
       new Highlight(...ranges(matches.filter((m) => m !== current))),
@@ -1738,7 +2168,13 @@
   function scrollToCurrentMatch() {
     const current = matches[matchIndex]
     if (!current) return
-    const { range } = current
+    // A long table scrolls to the row first, which draws it.
+    if (current.row) {
+      window.NoteBlocks.showMatch(current.row)
+      paintMatches()
+    }
+    const { range } = placeOf(current)
+    if (!range) return
     const center = (box) => {
       const target = range.getBoundingClientRect()
       const view = box.getBoundingClientRect()
@@ -2318,6 +2754,8 @@
   // Selects a node that may be in another tome (from "All tomes").
   function openNode(id, nodeId) {
     if (id && id !== tomeId) switchTome(id, { keepSearch: true })
+    // The note already open: in Branch view, the page goes back to it.
+    if (nodeId === selectedId && window.NoteBranch && window.NoteBranch.reveal) window.NoteBranch.reveal(nodeId)
     selectNode(nodeId)
   }
   const openRow = (li) => openNode(li.dataset.tome, li.dataset.id)
@@ -2403,7 +2841,9 @@
     if (window.NoteEnv) {
       renames.forEach((to, from) => {
         const vars = window.NoteEnv.varsOf(from)
-        if (vars.length) window.NoteEnv.setVars(to, vars)
+        if (!vars.length) return
+        window.NoteEnv.setVars(to, vars)
+        window.NoteEnv.copyValues(from, to)
       })
     }
     if (insertBranch(branch, false)) startRename()
@@ -2926,10 +3366,8 @@
   })
 
   // Node name box.
-  titleInput.addEventListener('input', () => {
-    const node = selectedNode()
-    if (!node) return
-    node.name = titleInput.value
+  function setNodeName(node, value) {
+    node.name = value
     const name = treeEl.querySelector(
       `li[data-id="${CSS.escape(node.id)}"] > .notes-tree-row .notes-node-name`,
     )
@@ -2937,7 +3375,43 @@
     $('notes-path').textContent = pathTo(node.id)
     syncScope()
     markDirty()
+  }
+  titleInput.addEventListener('input', () => {
+    const node = selectedNode()
+    if (!node) return
+    // Named by hand: the first line no longer names it.
+    autoTitled.delete(node.id)
+    setNodeName(node, titleInput.value)
   })
+
+  // A note still called New Node (or Untitled) takes its first line of text
+  // as its name, as you type, like OneNote; it keeps following that line
+  // until the name is changed by hand. (Which names came from the text is
+  // remembered until the page reloads.)
+  const DEFAULT_NAMES = new Set(['New Node', 'Untitled'])
+  const autoTitled = new Map() // node id → the name taken from its text
+  function firstLine() {
+    for (const block of linesIn(editor)) {
+      if (block.isContentEditable === false || block.getAttribute('contenteditable') === 'false') continue
+      if (block.matches('pre, .note-command, .note-tool, .note-sticky, table, [data-block-section], [data-filter-table]')) continue
+      const line = (block.innerText || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).find(Boolean)
+      if (line) return line.slice(0, 120)
+    }
+    return ''
+  }
+  function nameFromText() {
+    const node = selectedNode()
+    if (!node || isSealed(node.id)) return
+    const auto = autoTitled.get(node.id)
+    if (!DEFAULT_NAMES.has(node.name) && auto !== node.name) return
+    const line = firstLine()
+    const next = line || (auto !== undefined ? 'New Node' : node.name)
+    if (next === node.name) return
+    if (line) autoTitled.set(node.id, next)
+    else autoTitled.delete(node.id)
+    setNodeName(node, next)
+    if (document.activeElement !== titleInput) titleInput.value = next
+  }
   titleInput.addEventListener('blur', () => {
     const node = selectedNode()
     if (node && !node.name.trim()) {
@@ -3087,7 +3561,17 @@
     return (el && el.closest && el.closest('.nb-rich')) || null
   }
   // Where the caret goes back to: the note, or the field it was in.
-  const hostOf = (node) => richOf(node) || editor
+  // A column (note-columns.js) is an editor of its own too, for the same
+  // things as the note itself.
+  function columnOf(node) {
+    const el = node && node.nodeType !== Node.ELEMENT_NODE ? node.parentElement : node
+    const col = el && el.closest && el.closest('.note-column')
+    return col && editor.contains(col) ? col : null
+  }
+  function hostOf(node) {
+    return richOf(node) || columnOf(node) || editor
+  }
+  const isPage = (host) => host === editor || host.matches('.note-column')
   const richAtCaret = () => {
     const selection = selectionInEditor()
     return selection ? richOf(selection.anchorNode) : null
@@ -3106,17 +3590,101 @@
   // Selects a whole block (a card, template section, code block, table,
   // image or chip) so execCommand('delete') removes it and Ctrl+Z brings it
   // back. The selection runs from its end back to its start: Chrome refuses a
-  // forward one when the block is the first thing in the note.
+  // forward one when the block is the first thing in the note. A block with
+  // nothing editable before it (first in the note, or under another block)
+  // Chrome won't delete at all when something follows it, so it gets an empty
+  // line above and below and the selection runs from one to the other: the
+  // delete leaves one empty line where the block was, and whatever follows
+  // (text, a heading, a list, another block) is left as it is.
   function selectWhole(node) {
     const parent = node.parentNode
     if (!parent) return
     const host = parent.nodeType === 1 && parent.closest('[contenteditable="true"]')
     if (host) host.focus({ preventScroll: true })
-    const index = [...parent.childNodes].indexOf(node)
     const selection = getSelection()
     selection.removeAllRanges()
+    let before = node.previousSibling
+    while (before && before.nodeType === Node.TEXT_NODE && !before.data.trim()) before = before.previousSibling
+    const blocked =
+      node.nodeType === Node.ELEMENT_NODE &&
+      node.getAttribute('contenteditable') === 'false' &&
+      (!before || (before.nodeType === Node.ELEMENT_NODE && before.getAttribute('contenteditable') === 'false'))
+    if (blocked && node.nextSibling) {
+      const line = () => {
+        const p = document.createElement('p')
+        p.appendChild(document.createElement('br'))
+        return p
+      }
+      const above = line()
+      const below = line()
+      node.before(above)
+      node.after(below)
+      selection.setBaseAndExtent(above, 0, below, 0)
+      return
+    }
+    const index = [...parent.childNodes].indexOf(node)
     selection.setBaseAndExtent(parent, index + 1, parent, index)
   }
+
+  // Deletes one element (a card, template section, tool, code block, drawing
+  // or sticky note) with its ×, and nothing else. Not with the browser's
+  // delete command, which joins the lines around it or takes the element
+  // before it along. So undoing it is done here too: Ctrl+Z and the Undo
+  // button put it back once everything typed since has been undone.
+  let gone = []
+  const shape = () => [...editor.children].map((el) => el.nodeName + (el.matches('pre') ? '' : el.textContent)).join('\n')
+  function takeOut(el) {
+    const parent = el.parentNode
+    if (!parent) return
+    const selection = getSelection()
+    const next = el.nextSibling
+    const before = el.previousSibling
+    const floats = el.matches('.note-sticky')
+    if (selection.anchorNode && (el.contains(selection.anchorNode) || el.contains(selection.focusNode))) selection.removeAllRanges()
+    el.remove()
+    let line = null
+    if (!parent.firstChild) {
+      line = document.createElement('p')
+      line.append(document.createElement('br'))
+      parent.append(line)
+    }
+    // The caret goes where the element was, if there is a line of text there.
+    const text = (n) => n && n.nodeType === Node.ELEMENT_NODE && n.matches('p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote')
+    const at = line || (text(next) ? next : text(before) ? before : null)
+    if (!floats && at) {
+      const caret = document.createRange()
+      caret.selectNodeContents(at)
+      caret.collapse(at !== before || !at.textContent)
+      setRange(caret)
+    }
+    afterEdit()
+    gone.push({ el, parent, next, before, line, shape: shape() })
+  }
+  function bringBack(e) {
+    const last = gone[gone.length - 1]
+    if (!last || isSealed(selectedId) || !editor.isContentEditable || last.shape !== shape()) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    gone.pop()
+    const { el, next, before, line } = last
+    const parent = last.parent === editor || editor.contains(last.parent) ? last.parent : editor
+    if (next && next.parentNode === parent) next.before(el)
+    else if (before && before.parentNode === parent) before.after(el)
+    else parent.append(el)
+    if (line && line.isConnected && !line.textContent) line.remove()
+    afterEdit()
+  }
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return
+      // (Not while typing in some other field.)
+      if (e.target === document.body || (editor.contains(e.target) && !e.target.matches('input, textarea, select'))) bringBack(e)
+    },
+    true,
+  )
+  document.addEventListener('click', (e) => e.target.closest && e.target.closest('#notes-toolbar [data-cmd="undo"]') && bringBack(e), true)
+  document.addEventListener('notes:shown', () => (gone = []))
 
   function setRange(range) {
     const inNote = range && editor.contains(range.startContainer)
@@ -3199,8 +3767,7 @@
       button.title = inField ? 'Not available inside a template field' : button.dataset.fieldTitle
     })
   }
-  const NOT_IN_FIELDS =
-    '#notes-insert-block, #notes-table, #notes-callout, #notes-insert-var'
+  const NOT_IN_FIELDS = '#notes-insert-block, #notes-table, #notes-callout, #notes-columns, #notes-insert-tool'
 
   function enclosing(selector) {
     const selection = selectionInEditor()
@@ -3237,6 +3804,113 @@
     exec('formatBlock', `<${formatSelect.value}>`)
   })
   $('notes-code-block').addEventListener('click', insertCodeBlock)
+
+  // ─── To-do lines ────────────────────────────────────────────────────
+  // The To-do button (Ctrl+Enter) turns the lines of the selection into
+  // to-do lines (data-todo="0") or back; clicking the box on the left checks
+  // it (data-todo="1": the line is crossed out). Enter on a to-do line starts
+  // a new, unchecked one; Enter on an empty one ends the list.
+  const TODO_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, div:not([class]):not([data-block-section]):not([data-tool])'
+  const NO_TODO = 'pre, .note-command, .note-tool, [data-block-section]'
+  // The line a place in the note is in: a list item, or the paragraph or
+  // heading, also inside a sticky note, quote, callout or table cell.
+  function lineOf(node) {
+    let el = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)
+    if (!el || el.closest(NO_TODO)) return null
+    while (el && el !== editor) {
+      if (el.tagName === 'LI') return el
+      // (Not a box of lines.)
+      if (el.matches(TODO_SELECTOR) && el.parentElement.tagName !== 'LI' && !el.querySelector(TODO_SELECTOR)) return el
+      el = el.parentElement
+    }
+    return null
+  }
+  // Text at the caret with no paragraph of its own (straight in the note, a
+  // sticky note, a quote…) gets one. The caret stays where it was.
+  const LOOSE = 'span, b, i, u, s, strong, em, font, a, code, br, sub, sup, img, mark, small, del, ins'
+  function wrapLoose() {
+    const sel = getSelection()
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = sel
+    const at = anchorNode && (anchorNode.nodeType === Node.ELEMENT_NODE ? anchorNode : anchorNode.parentElement)
+    if (!at || !editor.contains(at) || at.closest(NO_TODO)) return
+    const box = at.closest('td, th, blockquote, .note-callout, .note-sticky, .note-column') || editor
+    if (!editor.contains(box)) return
+    const loose = (n) => n && (n.nodeType === Node.TEXT_NODE || (n.nodeType === Node.ELEMENT_NODE && n.matches(LOOSE)))
+    let node = anchorNode
+    if (node === box) node = box.childNodes[anchorOffset] || box.lastChild
+    while (node && node.parentNode !== box) node = node.parentNode
+    if (node && !loose(node)) return
+    while (node && loose(node.previousSibling) && node.previousSibling.nodeName !== 'BR') node = node.previousSibling
+    const line = document.createElement('p')
+    if (node) node.before(line)
+    else box.append(line)
+    while (loose(line.nextSibling)) {
+      const next = line.nextSibling
+      line.append(next)
+      if (next.nodeName === 'BR') break
+    }
+    if (!line.firstChild) line.append(document.createElement('br'))
+    if (anchorNode === box) sel.collapse(line, 0)
+    else sel.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
+  }
+  function selectedLines() {
+    const sel = getSelection()
+    if (!sel.rangeCount || !editor.contains(sel.anchorNode)) return []
+    if (!lineOf(sel.getRangeAt(0).startContainer)) wrapLoose()
+    const range = sel.getRangeAt(0)
+    const first = lineOf(range.startContainer)
+    if (range.collapsed) return first ? [first] : []
+    const lines = [...editor.querySelectorAll('[data-todo], ' + TODO_SELECTOR)].filter((el) => {
+      return lineOf(el) === el && range.intersectsNode(el)
+    })
+    return lines.length || !first ? lines : [first]
+  }
+  function toggleTodo() {
+    if (!editor.isContentEditable || isSealed(selectedId)) return
+    // (Clicked with the caret somewhere else, as in a new note's title.)
+    restoreSelection()
+    const lines = selectedLines()
+    if (!lines.length) return
+    const off = lines.every((el) => el.hasAttribute('data-todo'))
+    lines.forEach((el) => (off ? el.removeAttribute('data-todo') : !el.hasAttribute('data-todo') && el.setAttribute('data-todo', '0')))
+    markDirty()
+  }
+  $('notes-todo').addEventListener('click', toggleTodo)
+  editor.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+      const at = getSelection().anchorNode
+      const el = at && (at.nodeType === Node.ELEMENT_NODE ? at : at.parentElement)
+      if (!el || !editor.contains(el) || el.closest('pre, .note-command, .note-tool, [data-block-section]') || isLocked(el)) return
+      e.preventDefault()
+      toggleTodo()
+      return
+    }
+    if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return
+    const line = lineOf(getSelection().anchorNode)
+    if (!line || !line.hasAttribute('data-todo')) return
+    if (!line.textContent.trim() && !line.querySelector('img')) {
+      e.preventDefault()
+      line.removeAttribute('data-todo')
+      markDirty()
+      return
+    }
+    // After the line is split, the new line is a fresh, unchecked to-do.
+    setTimeout(() => {
+      const next = lineOf(getSelection().anchorNode)
+      if (next && next !== line && next.hasAttribute('data-todo')) next.setAttribute('data-todo', '0')
+    })
+  })
+  editor.addEventListener('mousedown', (e) => {
+    const line = e.target.closest && e.target.closest('[data-todo]')
+    if (!line || !editor.contains(line)) return
+    const box = line.getBoundingClientRect()
+    const pad = parseFloat(getComputedStyle(line).paddingLeft) || 0
+    if (e.clientX < box.left || e.clientX > box.left + pad) return
+    e.preventDefault()
+    if (!editor.isContentEditable || isSealed(selectedId)) return
+    line.setAttribute('data-todo', line.getAttribute('data-todo') === '1' ? '0' : '1')
+    markDirty()
+  })
   // ─── Text color and highlight ───────────────────────────────────────
   // The button applies the color shown on it; the ▾ picks another color,
   // which is applied to the selection and remembered for the button.
@@ -3425,6 +4099,9 @@
   }
   $('notes-link').addEventListener('click', insertLink)
 
+  editor.addEventListener('input', () => {
+    if (editor.contains(document.activeElement) || document.activeElement === editor) nameFromText()
+  })
   editor.addEventListener('input', (e) => {
     if (e.target.closest && e.target.closest('pre.note-code')) {
       codeBlockInput(e)
@@ -3508,7 +4185,7 @@
   // A selection that takes
   // one of them in asks first before Backspace, Delete, cutting, typing over
   // it or pasting removes it.
-  const KEPT = '.note-command, pre.note-code, .note-block-section'
+  const KEPT = '.note-command, pre.note-code, .note-block-section, .note-columns'
   const isKept = (node) => Boolean(node && node.nodeType === Node.ELEMENT_NODE && node.matches(KEPT))
 
   // The kept blocks a range would take with it (not one the range is inside).
@@ -3520,6 +4197,35 @@
     return found.filter((block) => !found.some((other) => other !== block && other.contains(block)))
   }
 
+  // Deletes the selection, blocks and all, in one step that Ctrl+Z undoes.
+  // Chrome won't delete a selection that starts just before a block (as at
+  // the very start of the note): it deletes the wrong text and leaves the
+  // block. So an empty line goes in above that block and the selection starts
+  // there (as in selectWhole). Any block Chrome still leaves is removed after.
+  function deleteSelection() {
+    const selection = getSelection()
+    if (!selection.rangeCount || selection.isCollapsed) return
+    const range = selection.getRangeAt(0).cloneRange()
+    const kept = keptIn(range)
+    const at = range.startContainer
+    const first = at.nodeType === Node.ELEMENT_NODE ? at.childNodes[range.startOffset] : null
+    if (kept.includes(first)) {
+      const line = document.createElement('p')
+      line.appendChild(document.createElement('br'))
+      first.before(line)
+      range.setStart(line, 0)
+    }
+    selection.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset)
+    if (!document.execCommand('delete')) range.deleteContents()
+    kept.forEach((block) => {
+      if (!block.isConnected) return
+      selectWhole(block)
+      document.execCommand('delete')
+      if (block.isConnected) block.remove()
+    })
+    afterEdit()
+  }
+
   // Asks before a selection with kept blocks in it is replaced. Resolves true
   // when it may go ahead, with the selection put back.
   async function mayDeleteKept(range) {
@@ -3529,7 +4235,7 @@
     const many = kept.length > 1
     const ok = await ask({
       title: many ? `Delete ${kept.length} blocks?` : 'Delete a block?',
-      message: `The selection includes ${many ? `${kept.length} code blocks, cards or tables` : 'a code block, card or table'}. Delete ${many ? 'them' : 'it'} along with the text?`,
+      message: `The selection includes ${many ? `${kept.length} code blocks, cards, tables or columns` : kept[0].matches('.note-columns') ? 'columns and what’s in them' : 'a code block, card or table'}. Delete ${many ? 'them' : 'it'} along with the text?`,
       confirmText: 'Delete',
       danger: true,
     })
@@ -3539,7 +4245,9 @@
 
   const nextTo = (node, dir) => {
     let next = dir < 0 ? node.previousSibling : node.nextSibling
-    while (next && next.nodeType === Node.TEXT_NODE && !next.data.replace(/​/g, '').trim()) {
+    // (Sticky notes float over the text: what is past them is next.)
+    const pass = (n) => (n.nodeType === Node.TEXT_NODE ? !n.data.replace(/​/g, '').trim() : n.nodeType === Node.ELEMENT_NODE && n.matches('.note-sticky'))
+    while (next && pass(next)) {
       next = dir < 0 ? next.previousSibling : next.nextSibling
     }
     return next
@@ -3571,7 +4279,7 @@
     if (!block || isKept(block) || !atEdge(block, range, dir)) return 'ok'
     // An empty first line just above a block, or an empty last line just
     // below one: Backspace or Delete removes it.
-    if (host === editor && atEdge(block, range, -dir)) {
+    if (isPage(host) && atEdge(block, range, -dir)) {
       if (!nextTo(block, -1) && isKept(nextTo(block, 1))) {
         gapLine = block
         return 'top'
@@ -3676,7 +4384,7 @@
     if (type === 'deleteByDrag') return
     const data = e.data ?? (e.dataTransfer ? e.dataTransfer.getData('text/plain') : null)
     if (!(await mayDeleteKept(range))) return
-    document.execCommand('delete')
+    deleteSelection()
     if (type === 'insertParagraph' || type === 'insertLineBreak') document.execCommand(type)
     else if (type.startsWith('insert') && data) document.execCommand('insertText', false, data)
     afterEdit()
@@ -3685,20 +4393,26 @@
   // Clicking the space between two blocks that meet starts a line there.
   editor.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || isSealed(selectedId)) return
-    const host = e.target === editor || (e.target.matches && e.target.matches('.nb-rich')) ? e.target : null
+    const host = e.target === editor || (e.target.matches && e.target.matches('.nb-rich, .note-column')) ? e.target : null
     if (!host) return
+    // A stray <br>, or an empty line with no height, after the last block
+    // doesn't count: there is nowhere to click into it.
     const blocks = [...host.children]
+    const nothing = (el) =>
+      el.matches('br') ||
+      (!el.textContent.trim() && !el.querySelector('img, hr, table, [contenteditable="false"]') && el.getBoundingClientRect().height < 4)
+    while (blocks.length > 1 && !isKept(blocks[blocks.length - 1]) && nothing(blocks[blocks.length - 1])) blocks.pop()
     // Above a block that starts the note, or below one that ends it: a line there.
     const lastBlock = blocks[blocks.length - 1]
-    const above = host === editor && isKept(blocks[0]) && e.clientY < blocks[0].getBoundingClientRect().top
-    const below = host === editor && isKept(lastBlock) && e.clientY > lastBlock.getBoundingClientRect().bottom
+    const above = isPage(host) && isKept(blocks[0]) && e.clientY < blocks[0].getBoundingClientRect().top
+    const below = isPage(host) && isKept(lastBlock) && e.clientY > lastBlock.getBoundingClientRect().bottom
     if (above || below) {
       e.preventDefault()
       const line = document.createElement('p')
       line.appendChild(document.createElement('br'))
       if (above) blocks[0].before(line)
       else lastBlock.after(line)
-      editor.focus()
+      host.focus()
       const caret = document.createRange()
       caret.setStart(line, 0)
       caret.collapse(true)
@@ -3758,9 +4472,7 @@
     const codeRemove = e.target.closest('.note-code-remove')
     if (codeRemove) {
       if (isSealed(selectedId)) return
-      selectWhole(codeRemove.closest('pre.note-code'))
-      document.execCommand('delete')
-      afterEdit()
+      takeOut(codeRemove.closest('pre.note-code'))
       return
     }
     const copy = e.target.closest('.note-command .copy-btn')
@@ -3784,9 +4496,7 @@
     if (remove) {
       e.preventDefault()
       const card = remove.closest('.note-command')
-      selectWhole(card)
-      document.execCommand('delete')
-      afterEdit()
+      takeOut(card)
       return
     }
     const link = e.target.closest('a[href]')
@@ -3821,10 +4531,12 @@
     )
   }
 
-  function insertClean(html, text) {
+  // own: copied from a Spell Book note, so its fonts, sizes and colors stay.
+  function insertClean(html, text, own = false) {
     if (html && !enclosing('pre')) {
-      const clean = richAtCaret() ? sanitizeField(html, { keepStyles: false }) : sanitize(html, { keepStyles: false })
+      const clean = richAtCaret() ? sanitizeField(html, { keepStyles: own }) : sanitize(html, { keepStyles: own })
       document.execCommand('insertHTML', false, clean)
+      drawColumns(editor)
     } else if (text) {
       document.execCommand('insertText', false, text)
     } else {
@@ -3837,6 +4549,7 @@
     blockSectionsIn(editor).forEach((section) => {
       if (!section.querySelector('.nb-head')) drawBlockSection(section)
     })
+    drawTools(editor)
     drawCodeBlocks()
     afterEdit()
   }
@@ -3844,12 +4557,243 @@
   editor.addEventListener('paste', async (e) => {
     if (inCard(e.target) || isSealed(selectedId)) return
     e.preventDefault()
-    const html = e.clipboardData.getData('text/html')
+    const own = ownClipboard(e.clipboardData)
+    let html = own ? own.html : clipboardFragment(e.clipboardData.getData('text/html'))
     const text = e.clipboardData.getData('text/plain')
-    const files = [...e.clipboardData.files]
+    const files = own ? [] : [...e.clipboardData.files]
     const selection = selectionInEditor()
-    if (selection && !(await mayDeleteKept(selection.getRangeAt(0)))) return
-    insertWithImages(html, text, files)
+    if (selection) {
+      const range = selection.getRangeAt(0)
+      if (!(await mayDeleteKept(range))) return
+      // A block in the selection: out first (see deleteSelection).
+      if (keptIn(range).length) deleteSelection()
+    }
+    if (own && own.head) html = fillHead(own.head, html)
+    insertWithImages(html, text, files, Boolean(own))
+  })
+
+  // ─── Copying from a note ────────────────────────────────────────────
+  // Copy and Cut in a note put the selection on the clipboard as the note
+  // saves it, with a copy for Spell Book itself (NOTE_TYPE), so a paste into
+  // a note keeps its bold, underline, fonts, sizes and colors, and its cards,
+  // code blocks and variables. A selection that takes in the note's name, tags
+  // or Environment variables carries those too: a paste into another note
+  // fills them in (fillHead). Other apps get the HTML and the plain text.
+  const NOTE_TYPE = 'text/x-spellbook-note'
+
+  function ownClipboard(data) {
+    try {
+      const own = JSON.parse(data.getData(NOTE_TYPE) || 'null')
+      return own && typeof own.html === 'string' ? own : null
+    } catch {
+      return null
+    }
+  }
+
+  function rangeHtml(range) {
+    const holder = document.createElement('div')
+    holder.appendChild(range.cloneContents())
+    // Inside bold, a styled span and so on: those go with the text. List
+    // items go with their own list (not the lists around it), so they paste
+    // as list items rather than loose lines.
+    for (let el = range.commonAncestorContainer; el && el !== editor; el = el.parentNode) {
+      if (el.nodeType !== Node.ELEMENT_NODE) continue
+      if (isLocked(el) && !el.matches('.note-block-section')) break
+      const list = /^(UL|OL)$/.test(el.tagName) && holder.querySelector(':scope > li')
+      const item = el.tagName === 'LI' && holder.querySelector(':scope > ul, :scope > ol')
+      if (!list && !item && !INLINE_TAGS.has(el.tagName)) break
+      const wrap = el.cloneNode(false)
+      wrap.append(...holder.childNodes)
+      holder.append(wrap)
+      if (list) break
+    }
+    toShells(holder, [...codeBlocksIn(editor)].filter((block) => range.intersectsNode(block)))
+    return holder.innerHTML
+  }
+
+  // The note's name, tags and variables, those the range takes in.
+  function headIn(range) {
+    const node = selectedNode()
+    if (!node) return null
+    const panel = $('notes-editor-pane').querySelector('.env-panel')
+    const has = (el) => Boolean(el && el.isConnected && !el.hidden && range.intersectsNode(el))
+    const head = {
+      title: has(titleInput) ? node.name : '',
+      tags: has($('notes-tags')) ? [...(node.tags || [])] : [],
+      vars: has(panel) && window.NoteEnv ? window.NoteEnv.varsOf(node.id) : [],
+    }
+    return head.title || head.tags.length || head.vars.length ? head : null
+  }
+
+  async function copyFromNote(e) {
+    if (e.defaultPrevented || !e.clipboardData) return
+    const active = document.activeElement
+    if (active && active.matches && active.matches('input, textarea, select')) return
+    const selection = getSelection()
+    if (!selection.rangeCount || selection.isCollapsed) return
+    const range = selection.getRangeAt(0)
+    const inEditor = editor.contains(range.commonAncestorContainer) && range.commonAncestorContainer !== editor.parentNode
+    const head = inEditor ? null : headIn(range)
+    if (!inEditor && !head) return
+    if (inEditor && inCard(range.commonAncestorContainer)) return
+    // The part of the selection in the note's text.
+    let body = null
+    if (range.intersectsNode(editor)) {
+      body = document.createRange()
+      body.selectNodeContents(editor)
+      if (range.compareBoundaryPoints(Range.START_TO_START, body) > 0) body.setStart(range.startContainer, range.startOffset)
+      if (range.compareBoundaryPoints(Range.END_TO_END, body) < 0) body.setEnd(range.endContainer, range.endOffset)
+      if (body.collapsed) body = null
+    }
+    e.preventDefault()
+    const html = body ? rangeHtml(body) : ''
+    // Plain text: with a header, its name, tags and variables written out.
+    let text = selection.toString()
+    if (head) {
+      const lines = []
+      if (head.title) lines.push(head.title)
+      if (head.tags.length) lines.push(`Tags: ${head.tags.join(', ')}`)
+      head.vars.forEach((v) => lines.push(`${v.name} = ${v.value || ''}`))
+      // The text with a line per paragraph, list item and so on.
+      const lined = html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h[1-6]|pre|tr|blockquote)>/gi, (end) => `${end}\n`)
+      const bodyText = new DOMParser().parseFromString(lined, 'text/html').body.textContent.replace(/\n{3,}/g, '\n\n').trim()
+      text = [...lines, '', bodyText].join('\n').trim()
+    }
+    e.clipboardData.setData('text/html', html)
+    e.clipboardData.setData('text/plain', text)
+    e.clipboardData.setData(NOTE_TYPE, JSON.stringify(head ? { html, head } : { html }))
+    // Cut takes the text out (never the name, tags or variables).
+    if (e.type !== 'cut' || !body || isSealed(selectedId)) return
+    setRange(body)
+    if (!(await mayDeleteKept(body))) return
+    deleteSelection()
+    afterEdit()
+  }
+  document.addEventListener('copy', copyFromNote)
+  document.addEventListener('cut', copyFromNote)
+
+  // Chrome won't let a drag that starts outside the note's text end inside
+  // it (it stops at the text's edge), so a drag that starts in the open note's
+  // header (its name line, tags or Variables) is followed here: from before
+  // the name (when it starts on the name line) to the point under the mouse.
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.detail > 1 || e.shiftKey || !selectedNode()) return
+    const row = titleInput.parentElement
+    const panel = $('notes-editor-pane').querySelector('.env-panel')
+    const zones = [row, $('notes-tags'), panel].filter((el) => el && el.isConnected)
+    const zone = zones.find((el) => el.contains(e.target))
+    if (!zone || e.target === titleInput || (e.target.matches && e.target.matches('input, textarea, select'))) return
+    const caret = (x, y) => {
+      const at = document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null
+      if (!at) return null
+      // Not inside a text box: before it.
+      const box = at.startContainer.nodeType === Node.ELEMENT_NODE ? at.startContainer.closest('input, textarea') : at.startContainer.parentElement && at.startContainer.parentElement.closest('input, textarea')
+      if (box) return { node: box.parentNode, offset: [...box.parentNode.childNodes].indexOf(box) }
+      return { node: at.startContainer, offset: at.startOffset }
+    }
+    const anchor = zone === row ? { node: row, offset: 0 } : caret(e.clientX, e.clientY)
+    if (!anchor) return
+    // The browser's own drag selection would undo this one as the mouse moves.
+    // (Clicks still happen: buttons, tags and the Variables line work as before.)
+    e.preventDefault()
+    const startX = e.clientX
+    const startY = e.clientY
+    let moving = false
+    const move = (ev) => {
+      if (!moving && Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) < 5) return
+      moving = true
+      ev.preventDefault()
+      const focus = caret(ev.clientX, ev.clientY)
+      if (focus) getSelection().setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset)
+    }
+    const up = () => {
+      document.removeEventListener('mousemove', move, true)
+      document.removeEventListener('mouseup', up, true)
+    }
+    document.addEventListener('mousemove', move, true)
+    document.addEventListener('mouseup', up, true)
+  })
+
+  // A paste with a note's name, tags or variables (headIn) fills them into
+  // the open note: the name when this one still has the name a new note gets
+  // (or none), the tags it doesn't have, and the variables it doesn't have
+  // (by name; one it has with no value takes the value). Chips in the pasted
+  // text are pointed at this note's variables. Returns the HTML to paste.
+  function fillHead(head, html) {
+    const node = selectedNode()
+    if (!node || isSealed(node.id)) return html
+    if (head.title && (!node.name.trim() || /^(New Node|Untitled)$/.test(node.name.trim()))) {
+      titleInput.value = String(head.title).slice(0, 500)
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    if (Array.isArray(head.tags) && head.tags.length) {
+      const tags = cleanNoteTags([...(node.tags || []), ...head.tags])
+      if (tags.length) node.tags = tags
+      drawNoteTags()
+      renderTree()
+    }
+    if (!Array.isArray(head.vars) || !head.vars.length || !window.NoteEnv) return html
+    const mine = window.NoteEnv.varsOf(node.id)
+    const ids = new Map()
+    head.vars.forEach((variable) => {
+      if (!variable || typeof variable.name !== 'string') return
+      const same = mine.find((v) => v.id === variable.id) || mine.find((v) => v.name === variable.name)
+      if (!same) {
+        mine.push({ ...variable })
+        return
+      }
+      if (same.id !== variable.id) ids.set(variable.id, same.id)
+      if (!same.value && variable.value) same.value = variable.value
+    })
+    window.NoteEnv.setVars(node.id, mine)
+    if (!ids.size) return html
+    const holder = document.createElement('div')
+    holder.innerHTML = sanitize(html)
+    const remap = (root) =>
+      varChipsIn(root).forEach((chip) => {
+        if (ids.has(chip.dataset.varId)) chip.dataset.varId = ids.get(chip.dataset.varId)
+      })
+    remap(holder)
+    // And in template sections' Rich text fields, kept in their records.
+    blockSectionsIn(holder).forEach((section) => {
+      let records
+      try {
+        records = JSON.parse(section.dataset.blockRecords || '[]')
+      } catch {
+        return
+      }
+      if (!Array.isArray(records)) return
+      let changed = false
+      records.forEach((record) => {
+        if (!record || !record.h || typeof record.h !== 'object') return
+        Object.keys(record.h).forEach((key) => {
+          if (typeof record.h[key] !== 'string' || !record.h[key].includes('data-var-id')) return
+          const field = document.createElement('div')
+          field.innerHTML = sanitizeField(record.h[key])
+          remap(field)
+          record.h[key] = field.innerHTML
+          changed = true
+        })
+      })
+      if (changed) section.dataset.blockRecords = JSON.stringify(records)
+    })
+    return holder.innerHTML
+  }
+
+  // Pasting a note's name, tags and variables into the name box of another
+  // note fills them in the same way, and its text goes at the end of the note.
+  titleInput.addEventListener('paste', (e) => {
+    const own = e.clipboardData && ownClipboard(e.clipboardData)
+    if (!own || !own.head || isSealed(selectedId)) return
+    e.preventDefault()
+    const html = fillHead(own.head, own.html)
+    if (!html) return
+    editor.focus()
+    const end = document.createRange()
+    end.selectNodeContents(editor)
+    end.collapse(false)
+    setRange(end)
+    insertClean(html, '', true)
   })
 
   // Moving text within the note is left to the browser; drops from anywhere
@@ -3929,7 +4873,7 @@
 
   // Inserts at the caret: HTML with its images saved into the note, image
   // files (a screenshot, a file from the desktop), or else plain HTML / text.
-  async function insertWithImages(html, text, fileList = []) {
+  async function insertWithImages(html, text, fileList = [], own = false) {
     // Files that aren't pictures (a PDF, a scan's output) are attached
     // (note-files.js). Only when nothing else came with them: an app's
     // copied text may carry a file of its own.
@@ -3943,7 +4887,7 @@
     const files = fileList.filter(isImageFile)
     const hasImages = Boolean(html) && /<img\b/i.test(html)
     if (!hasImages && !(files.length && !html)) {
-      insertClean(html, text)
+      insertClean(html, text, own)
       return
     }
     rememberSelection()
@@ -3973,7 +4917,7 @@
     }
     if (selectedId !== nodeId || isSealed(selectedId)) return
     restoreSelection()
-    if (out) insertClean(out, text)
+    if (out) insertClean(out, text, own)
     else if (text) insertClean('', text)
     afterImages()
   }
@@ -4010,15 +4954,15 @@
     if (files.length) insertWithImages('', '', files)
   })
 
-  // The frame drawn over a clicked image: drag its corner to resize, × removes.
+  // The frame drawn over a clicked image, with its size and × to remove it
+  // (its corner, as every element's, is note-elements.js).
   // It sits outside the note, so it is never saved.
   const imageFrame = document.createElement('div')
   imageFrame.className = 'note-image-frame'
   imageFrame.hidden = true
   imageFrame.innerHTML =
     '<button type="button" class="note-image-remove" title="Remove this image" aria-label="Remove this image">×</button>' +
-    '<span class="note-image-size" aria-hidden="true"></span>' +
-    '<span class="note-image-grip" title="Drag to resize (double-click for the image’s own size)"></span>'
+    '<span class="note-image-size" aria-hidden="true"></span>'
   document.body.appendChild(imageFrame)
   let activeImage = null
 
@@ -4070,37 +5014,6 @@
     afterEdit()
   })
 
-  const grip = imageFrame.querySelector('.note-image-grip')
-  grip.addEventListener('pointerdown', (e) => {
-    if (!activeImage) return
-    e.preventDefault()
-    const img = activeImage
-    const startX = e.clientX
-    const startWidth = img.getBoundingClientRect().width
-    const style = getComputedStyle(editor)
-    const room = editor.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-    grip.setPointerCapture(e.pointerId)
-    imageFrame.classList.add('resizing')
-    const move = (ev) => {
-      const width = Math.round(Math.max(32, Math.min(room, startWidth + ev.clientX - startX)))
-      img.setAttribute('width', String(width))
-      placeImageFrame()
-    }
-    const up = () => {
-      grip.removeEventListener('pointermove', move)
-      grip.removeEventListener('pointerup', up)
-      imageFrame.classList.remove('resizing')
-      markDirty()
-    }
-    grip.addEventListener('pointermove', move)
-    grip.addEventListener('pointerup', up)
-  })
-  grip.addEventListener('dblclick', () => {
-    if (!activeImage) return
-    activeImage.removeAttribute('width')
-    placeImageFrame()
-    markDirty()
-  })
   // Images that finish loading move the frame.
   editor.addEventListener('load', placeImageFrame, true)
 
@@ -4139,8 +5052,9 @@
     const cols = colsInput.valueAsNumber
     const hasHead = form.querySelector('#notes-table-head').checked
     // Equal columns filling the note's width; from then on, sized by hand.
-    const style = getComputedStyle(editor)
-    const room = editor.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 2
+    const host = (caret && columnOf(caret.startContainer)) || editor
+    const style = getComputedStyle(host)
+    const room = host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 2
     const colWidth = Math.max(MIN_COL, Math.floor(room / cols))
     const colgroup = `<colgroup>${`<col style="width: ${colWidth}px">`.repeat(cols)}</colgroup>`
     const row = (tag) => `<tr>${`<${tag}><br></${tag}>`.repeat(cols)}</tr>`
@@ -4323,7 +5237,7 @@
   // if its text needs more room). Older tables are fixed at the sizes they
   // show the first time the note is opened.
   const colsOf = (table) => [...table.querySelectorAll(':scope > colgroup > col')]
-  const ownTable = (table) => table && editor.contains(table) && !table.closest('[contenteditable="false"]')
+  const ownTable = (table) => table && editor.contains(table) && !isLocked(table)
 
   function sumWidths(table) {
     const total = colsOf(table).reduce((sum, col) => sum + (parseFloat(col.style.width) || 0), 0)
@@ -4498,17 +5412,30 @@
   // ─── Insert Command / Script / Term ─────────────────────────────────
   // Puts a card after the block holding the caret, and reuses that block if it
   // is empty. Done with execCommand so Ctrl+Z takes the card back out.
+  // To the browser a sticky note after that block is the next line of text,
+  // and it would put the card in there. So the sticky notes are out of the
+  // note meanwhile and go back at its end (they float: their order in it
+  // doesn't show). With the caret in one, the card goes at the note's end.
   function replaceCaretBlock(html) {
+    const stickies = [...editor.querySelectorAll(':scope > .note-sticky')]
+    stickies.forEach((box) => box.remove())
+    try {
+      putAtCaret(html)
+    } finally {
+      editor.append(...stickies)
+    }
+  }
+  function putAtCaret(html) {
     const inEditor = savedRange && editor.contains(savedRange.startContainer)
     // A card can also go in a template's Rich text field.
     const host = inEditor ? hostOf(savedRange.startContainer) : editor
     host.focus()
-    let block = inEditor ? savedRange.startContainer : editor.lastChild
+    let block = inEditor ? savedRange.startContainer : host.lastChild
     while (block && block.parentNode !== host) block = block.parentNode
     const isEmptyParagraph =
       block &&
       block.nodeType === Node.ELEMENT_NODE &&
-      block.matches('p, div:not(.note-command)') &&
+      block.matches('p, div:not(.note-command, .note-columns)') &&
       !block.textContent.trim()
     if (!isEmptyParagraph) {
       const paragraph = document.createElement('p')
@@ -4529,6 +5456,7 @@
   window.NotesEditor = {
     editor,
     selectWhole,
+    takeOut,
     // Whether archived branches show (the lock button by the tree search).
     showArchived: () => showArchived,
     // Branch view draws the notes it isn't editing as the editor would.
@@ -4608,14 +5536,33 @@
     renderCodeView,
     codeBlocksIn,
     insertVariable,
-    canInsertAt: (node) => !isSealed(selectedId) && editor.contains(node) && !inCard(node) && !richOf(node),
+    // Variables go in the running text and in template sections' Rich text
+    // fields, not in cards or code blocks (which have their own).
+    canInsertAt: (node) => !isSealed(selectedId) && editor.contains(node) && !inCard(node),
     updateGeneratedCommand,
+    // For note-tools.js.
+    toolShell,
+    stickyShell,
+    stickyLines,
+    anchorLines,
+    findStickyLines,
+    wrapLoose,
+    columnsShell,
+    columnOf,
+    MAX_COLUMNS,
+    placeElement,
+    drawingShell,
+    toolBlocksIn,
+    insertTool: (shell) => insertCard(shell),
     // For note-blocks.js.
     markDirty,
     cleanBlockSchema,
     cleanBlockRecords,
     blockShell,
     blockSectionsIn,
+    BLOCK_MAX_RECORDS,
+    // A long table drew other rows (note-blocks.js): highlight the search in them.
+    repaintMatches: () => matches.length && paintMatches(),
     sanitizeField,
     textToFieldHtml,
     htmlText,
@@ -4624,6 +5571,8 @@
       const copy = el.cloneNode(true)
       cardsIn(copy).forEach((card) => card.replaceWith(cardShell(card.dataset)))
       termLinksIn(copy).forEach((link) => link.replaceWith(termLink(link.dataset)))
+      // Variable chips are saved with the variable's name, not its value.
+      varChipsIn(copy).forEach((chip) => chip.replaceWith(varShell(chip.dataset) || ''))
       return sanitizeField(copy.innerHTML)
     },
     keepFieldEdges,
@@ -4642,10 +5591,12 @@
   function insertCard(shell) {
     replaceCaretBlock(`${shell.outerHTML}<p><br></p>`)
     const selection = getSelection()
-    const added = [...cardsIn(editor)].filter(
+    // (A tool, note-tools.js, goes in the same way.)
+    const added = [...cardsIn(editor), ...toolBlocksIn(editor)].filter(
       (card) => !card.querySelector('.note-command-head'),
     )
-    added.forEach(drawCard)
+    added.forEach((card) => card.matches('.note-tool') || drawCard(card))
+    drawTools(editor)
     keepEdgesEditable()
     const after = added.length && added[added.length - 1].nextElementSibling
     if (after) {
@@ -4657,12 +5608,12 @@
   }
 
   // A term is a link in the running text, at the caret.
-  // Puts a variable chip at the remembered caret (note-vars.js). Returns
-  // false where chips can't go: a sealed note, a card or code block, or a
-  // template field.
+  // Puts a variable chip at the remembered caret (note-vars.js): in the
+  // running text or a template section's Rich text field. Returns false
+  // where chips can't go: a sealed note, or a card or code block.
   function insertVariable(variable, range) {
     if (isSealed(selectedId) || !variable || !range || !editor.contains(range.startContainer)) return false
-    if (inCard(range.startContainer) || richOf(range.startContainer)) return false
+    if (inCard(range.startContainer)) return false
     setRange(range)
     const chip = varShell({ varId: variable.id, varName: variable.name })
     if (!chip) return false
@@ -4721,6 +5672,22 @@
       text: (t) => [t.id, t.term, t.category, (t.tags || []).join(' '), t.definition, t.notes],
       insert: insertTermLink,
     },
+    // Tools from the Tools tab that can go in a note (note-tools.js).
+    tool: {
+      heading: 'Insert Tool',
+      newLabel: 'Manage Tools…',
+      noun: 'tool',
+      search: 'Search tools by name or what they do…',
+      items: () => (window.NoteTools ? window.NoteTools.list() : []),
+      title: (t) => t.title || t.id,
+      // Not made for Spell Book (CyberChef, say): a note doesn't keep what's
+      // typed in it, and it can't take variables.
+      badge: (t) => (t.kit ? '' : `<span class="tool-external-tag" title="${escapeHtml(window.SpellBook.service('tools').externalTip)}">External</span>`),
+      preview: () => '',
+      description: (t) => t.description,
+      text: (t) => [t.id, t.title, t.description, t.kit ? '' : 'external'],
+      insert: (t) => window.NoteTools && window.NoteTools.insert(t),
+    },
   }
 
   const picker = $('notes-cmd-modal')
@@ -4772,8 +5739,12 @@
           .join('')
       : `<div class="notes-cmd-none">${
           total
-            ? `No ${config.noun}s match. Use ${config.newLabel} to add this one.`
-            : `No ${config.noun}s yet. Use ${config.newLabel} to add one.`
+            ? pickerKind === 'tool'
+              ? 'No tool matches.'
+              : `No ${config.noun}s match. Use ${config.newLabel} to add this one.`
+            : pickerKind === 'tool'
+              ? 'No tools can go in notes now. Manage Tools… turns tools on.'
+              : `No ${config.noun}s yet. Use ${config.newLabel} to add one.`
         }</div>`
     $('notes-cmd-count').textContent = found.length > RESULT_LIMIT
       ? `Showing ${RESULT_LIMIT} of ${found.length} ${config.noun}s`
@@ -4798,6 +5769,7 @@
     $('notes-cmd-heading').textContent = config.heading
     $('notes-cmd-new').textContent = config.newLabel
     pickerSearch.placeholder = config.search
+    pickerSearch.setAttribute('aria-label', `Search ${config.noun}s`)
     pickerSearch.value = ''
     picker.classList.add('open')
     renderPicker()
@@ -4843,7 +5815,22 @@
   showSpellsButtons()
   document.addEventListener('spellbook:ready', showSpellsButtons)
 
-  // Alt+C, Alt+S, Alt+T and Alt+P while typing in a note press Insert
+  // Insert Tool (Alt+O) shows when the Tools tab is there and has a tool that
+  // can go in a note.
+  function showToolsButton() {
+    const group = $('notes-tools-group')
+    if (group) group.hidden = !(window.NoteTools && window.NoteTools.list().length)
+  }
+  document.addEventListener('spellbook:ready', showToolsButton)
+  document.addEventListener('spellbook:tools-changed', showToolsButton)
+  showToolsButton()
+  $('notes-insert-tool').addEventListener('click', () => {
+    if (!window.NoteTools) return
+    rememberSelection()
+    openPicker('tool')
+  })
+
+  // Alt+C, Alt+S, Alt+D and Alt+T while typing in a note press Insert
   // Command, Script, Term and Template (Alt+V, Insert Variable, is in
   // note-vars.js). Not with Ctrl, so AltGr letters still type, and not in a
   // code block or other box in the note. A button that can't be used there
@@ -4851,8 +5838,9 @@
   const INSERT_KEYS = {
     KeyC: '#notes-toolbar [data-insert="command"]',
     KeyS: '#notes-toolbar [data-insert="script"]',
-    KeyT: '#notes-toolbar [data-insert="term"]',
-    KeyP: '#notes-insert-block',
+    KeyT: '#notes-insert-block',
+    KeyD: '#notes-toolbar [data-insert="term"]',
+    KeyO: '#notes-insert-tool',
   }
   document.addEventListener('keydown', (e) => {
     const target = INSERT_KEYS[e.code]
@@ -4864,6 +5852,25 @@
     e.preventDefault()
     if (!button || button.disabled || button.hidden) return
     rememberSelection()
+    button.click()
+  })
+  // + Node (Alt+N, Ctrl+Shift+N), + Subnode (Alt+M, Ctrl+Shift+M) and From
+  // Preset (Alt+P, Ctrl+Shift+P) anywhere on the Compendium page, but not in
+  // a window over it. Some browsers keep
+  // Ctrl+Shift+N and Ctrl+Shift+M for themselves (Chrome: a new incognito
+  // window, the profile menu); Alt works everywhere.
+  const TREE_KEYS = { KeyN: 'notes-add-node', KeyM: 'notes-add-child', KeyP: 'notes-add-template' }
+  document.addEventListener('keydown', (e) => {
+    const id = TREE_KEYS[e.code]
+    if (!id || e.metaKey || e.defaultPrevented) return
+    const alt = e.altKey && !e.ctrlKey && !e.shiftKey
+    const ctrlShift = e.ctrlKey && e.shiftKey && !e.altKey
+    if (!alt && !ctrlShift) return
+    const button = $(id)
+    if (!button || button.disabled || button.hidden || !button.offsetParent) return
+    const active = document.activeElement
+    if (active && active.closest && active.closest('[role="dialog"], dialog, .modal, .notes-ask')) return
+    e.preventDefault()
     button.click()
   })
   $('notes-cmd-cancel').addEventListener('click', cancelPicker)
@@ -4901,6 +5908,12 @@
   $('notes-cmd-new').addEventListener('click', () => {
     const kind = pickerKind
     closePicker()
+    // Insert Tool's button opens Settings → Tools.
+    if (kind === 'tool') {
+      const tools = window.SpellBook.service('tools')
+      if (tools) tools.openSettings()
+      return
+    }
     spells().edit(kind, {
       onSave: (entry) => PICKERS[kind].insert(entry),
       onCancel: () => openPicker(kind),
@@ -5427,7 +6440,7 @@
       if (dirty) flush()
     },
     // Every note of every tome with its plain text (lower case), for other
-    // pages that look for something in the notes (modules/attack).
+    // pages that look for something in the notes (the ATT&CK tool, through modules/tools/tools-layout.js).
     all() {
       if (dirty) flush()
       const out = []
@@ -5456,6 +6469,11 @@
       })),
     export: (ids) => window.NotesIO.get(ids),
     accept: (data) => (Array.isArray(data) && data.length ? data : null),
+    // A data file (spellbook-data.json): its tomes.
+    fromStorage: (storage) => {
+      const saved = typeof storage[NOTES_KEY] === 'string' ? JSON.parse(storage[NOTES_KEY]) : null
+      return saved && Array.isArray(saved.tomes) ? saved.tomes : null
+    },
     describe: (list) => ({
       sub: `${plural(list.length, 'tome')} in the file, added as new tabs.`,
       items: list.map((t, i) => ({ id: String(i), label: t.name || 'Untitled', sub: t.sealed ? 'sealed' : '' })),
@@ -5467,9 +6485,9 @@
   window.SpellBook.settingGroup({
     id: 'compendium',
     title: 'Compendium layout',
-    sub: 'the widths of the tree, the Archive list, the export list and notes',
+    sub: 'the widths of the tree, the Archive list, the export list and notes, whether attachments are on, the template search language and your drawing colors',
     order: 20,
-    keys: ['spellbook_notes_pane_v1', 'spellbook_sealed_list_width_v1', 'spellbook_select_pane_width_v1', 'spellbook_note_width_v1', 'spellbook_note_bars_v1', 'spellbook_note_titles_v1', 'spellbook_notes_show_archived_v1'],
+    keys: ['spellbook_notes_pane_v1', 'spellbook_sealed_list_width_v1', 'spellbook_select_pane_width_v1', 'spellbook_note_width_v1', 'spellbook_note_bars_v1', 'spellbook_note_titles_v1', 'spellbook_notes_show_archived_v1', 'spellbook_attachments_on_v1', 'spellbook_template_search_v1', 'spellbook_draw_palette_v1'],
   })
 
   // What other tabs use from the Compendium (js/core/pages.js services):
@@ -5551,6 +6569,16 @@
     window.DataFile.beforeSave(() => {
       if (window.NoteBlocks && window.NoteBlocks.commitPending) window.NoteBlocks.commitPending()
       flush()
+    })
+  }
+  if (window.DataFile && window.DataFile.onElsewhere) {
+    window.DataFile.onElsewhere((keys) => {
+      if (!keys.has(NOTES_KEY)) return
+      changedElsewhere = true
+      if (document.visibilityState === 'visible') takeElsewhere()
+    })
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') takeElsewhere()
     })
   }
   // Leaving while the notes are still being written to the browser database

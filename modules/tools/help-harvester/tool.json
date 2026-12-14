@@ -1,0 +1,5 @@
+{
+  "title": "Help harvester",
+  "description": "Collect a command’s help",
+  "order": 60
+}

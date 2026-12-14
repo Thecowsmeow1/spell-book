@@ -28,9 +28,16 @@ const FORMAT = 'spellbook-data'
 const SAVED_AT_KEY = '__saved_at'
 const REVS_KEY = '__revs'
 const INTERNAL_KEYS = new Set([SAVED_AT_KEY, REVS_KEY])
+// Values each browser keeps for itself (js/core/datafile.js LOCAL_ONLY). An
+// older client may send them; they are not stored or given out.
+const LOCAL_KEYS = new Set([
+  'spellbook_saved_baseline_v1',
+  'spellbook_attachments_offered_v1',
+  'spellbook_file_seen_v1',
+])
 // Only Spell Book's own storage keys are accepted
 const isDataKey = (key) =>
-  typeof key === 'string' && /^(spellbook_|cmdref_)/.test(key)
+  typeof key === 'string' && /^(spellbook_|cmdref_)/.test(key) && !LOCAL_KEYS.has(key)
 const MAX_BODY = 64 * 1024 * 1024
 // Attachments (js/core/attachments.js): one file per attachment, named by its
 // SHA-256, in data/attachments (beside the data file, so the same folder a
@@ -58,7 +65,93 @@ const TYPES = {
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
+  // For the Tools tab's folder tools (CyberChef and the like):
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.fnt': 'application/octet-stream',
+  '.gz': 'application/gzip',
+  '.xml': 'application/xml; charset=utf-8',
+  '.md': 'text/plain; charset=utf-8',
 }
+
+// The Tools tab's folder tools and the Games tab's games
+// (js/core/folder-list.js explains them): each folder in modules/tools or
+// modules/games with an HTML page. Read on every request, so a folder dropped
+// in shows without restarting the server.
+const TOOLS_DIR = path.join(APP_ROOT, 'modules', 'tools')
+const GAMES_DIR = path.join(APP_ROOT, 'modules', 'games')
+const TOOL_FOLDER = /^[A-Za-z0-9][^/\\:*?"<>|]*$/
+const TOOL_PAGE = /^[^/\\:*?"<>|]+\.html?$/i
+// The folders in modules/tools or modules/games that hold a page, as
+// js/core/folder-list.js lists them (manifest: tool.json or game.json).
+// detect(pageText): fields read from the page's first 64 KB.
+async function listFolders(DIR, MANIFEST, extra, detect = () => ({})) {
+  let entries = []
+  try {
+    entries = await fs.promises.readdir(DIR, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const tools = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !TOOL_FOLDER.test(entry.name)) continue
+    const dir = path.join(DIR, entry.name)
+    let files = []
+    try {
+      files = (await fs.promises.readdir(dir, { withFileTypes: true })).filter((f) => f.isFile()).map((f) => f.name)
+    } catch {
+      continue
+    }
+    let manifest = {}
+    if (files.includes(MANIFEST)) {
+      try {
+        manifest = JSON.parse(await fs.promises.readFile(path.join(dir, MANIFEST), 'utf8')) || {}
+      } catch {}
+    }
+    const pages = files.filter((name) => TOOL_PAGE.test(name)).sort((a, b) => a.localeCompare(b))
+    const wanted = typeof manifest.page === 'string' && TOOL_PAGE.test(manifest.page) && files.includes(manifest.page) ? manifest.page : ''
+    const page = wanted || pages.find((p) => /^index\.html?$/i.test(p)) || pages[0]
+    if (!page) continue
+    let title = typeof manifest.title === 'string' ? manifest.title.trim() : ''
+    let head = ''
+    try {
+      const handle = await fs.promises.open(path.join(dir, page), 'r')
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(65536), 0, 65536, 0)
+      await handle.close()
+      head = buffer.slice(0, bytesRead).toString('utf8')
+    } catch {}
+    if (!title) {
+      const found = head.match(/<title[^>]*>([^<]{1,120})<\/title>/i)
+      if (found) title = found[1].replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim()
+    }
+    tools.push({
+      folder: entry.name,
+      title: title || entry.name,
+      description: typeof manifest.description === 'string' ? manifest.description.trim() : '',
+      page,
+      pages,
+      ...(Number.isFinite(manifest.order) ? { order: manifest.order } : {}),
+      ...extra(manifest),
+      ...detect(head),
+    })
+  }
+  const rank = (t) => (Number.isFinite(t.order) ? t.order : Infinity)
+  return tools.sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title))
+}
+const toolNeeds = (m) => (Array.isArray(m.needs) ? { needs: m.needs.filter((n) => typeof n === 'string') } : {})
+// A page that loads the kit is made for Spell Book (others are tagged External).
+const toolKit = (text) => (/_kit\/kit\.js/.test(text) ? { kit: true } : {})
+const listTools = () => listFolders(TOOLS_DIR, 'tool.json', toolNeeds, toolKit)
+const listGames = () => listFolders(GAMES_DIR, 'game.json', () => ({}))
 
 // ── turning the browser's saved data into rows and back ──────────────────
 // A saved list of objects that have ids (commands, scripts, terms ...) becomes
@@ -106,7 +199,7 @@ function joinStorage({ items, settings }) {
     })
   lists.forEach((list, key) => (storage[key] = JSON.stringify(list)))
   for (const [key, value] of Object.entries(settings)) {
-    if (!INTERNAL_KEYS.has(key)) storage[key] = value
+    if (!INTERNAL_KEYS.has(key) && !LOCAL_KEYS.has(key)) storage[key] = value
   }
   return storage
 }
@@ -323,6 +416,12 @@ function createServer(db, options = {}) {
     if (pathname === '/api/files') return files(req, res, null)
     const file = pathname.match(FILE_ID)
     if (file) return files(req, res, file[1])
+    if (pathname === '/api/tools' && req.method === 'GET') {
+      return sendJson(res, 200, { tools: await listTools() })
+    }
+    if (pathname === '/api/games' && req.method === 'GET') {
+      return sendJson(res, 200, { games: await listGames() })
+    }
     if (pathname === '/api/status' && req.method === 'GET') {
       const data = await stored()
       return sendJson(res, 200, {
@@ -482,7 +581,15 @@ function createServer(db, options = {}) {
   }
 
   return http.createServer(async (req, res) => {
-    const { pathname, search } = new URL(req.url, 'http://localhost')
+    let pathname
+    let search
+    try {
+      ;({ pathname, search } = new URL(req.url, 'http://localhost'))
+    } catch {
+      // Not an address ("//"): refused, like any other bad request.
+      res.writeHead(400)
+      return res.end()
+    }
     // Not to be shown inside another site's page, nor sniffed as another type.
     // A tab's own HTML pages (the Games tab's games) may be framed by Spell
     // Book itself, and only by it.

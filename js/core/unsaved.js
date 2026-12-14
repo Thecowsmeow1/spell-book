@@ -177,7 +177,8 @@
     // Without either, the count runs since the last backup.
     window.DataFile.getState()
       .then((state) => {
-        if (!base || (state.name && !window.DataFile.hasUnsaved())) base = writeBase(currentFingerprints(), base ? base.how || 'file' : 'loaded')
+        const saved = state.name || (state.remote && state.remote.active)
+        if (!base || (saved && !window.DataFile.hasUnsaved())) base = writeBase(currentFingerprints(), base ? base.how || 'file' : 'loaded')
       })
       .catch(() => {
         if (!base) base = writeBase(currentFingerprints(), 'loaded')
@@ -187,6 +188,12 @@
     window.DataFile.onSaved((how) => {
       base = writeBase(currentFingerprints(), how)
       render()
+    })
+    // Saved in another tab: its fingerprints are the ones to count from.
+    window.addEventListener('storage', (event) => {
+      if (event.key !== BASE_KEY || !event.newValue) return
+      base = readBase() || base
+      schedule()
     })
   }
   // After every module's scripts, so their trackChanges() are in.

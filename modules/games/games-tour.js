@@ -19,7 +19,7 @@
       {
         target: () => document.querySelector('#games-library .games-head .form-hint'),
         title: 'Add your own',
-        text: 'Put a game’s folder, with an <code>index.html</code>, in <code>modules/games/</code> and add a line for it to <code>modules/games/games-list.js</code>. Games can keep their scores in the data file (<code>games.js</code> shows how).',
+        text: 'Put a game’s folder, with an HTML page, in <code>modules/games/</code>, then press <strong>Games Folder…</strong> to pick the folder once and Rescan; through the database server new games show by themselves. Games can keep their scores in the data file (<code>games.js</code> shows how).',
       },
       {
         title: 'Turning tabs off',

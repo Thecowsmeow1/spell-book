@@ -1,0 +1,163 @@
+/* Vi Mode for code blocks (notes-vi.js). */
+.note-code-vi[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color: var(--accent);
+  color: var(--accent-text, var(--accent));
+}
+.note-code.vi {
+  border-left: 3px solid color-mix(in srgb, var(--accent) 60%, transparent);
+}
+/* Normal mode: the selected character is the cursor. */
+.note-code.vi-normal .note-code-input::selection {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.note-code-vi-bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.2rem 0.6rem;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 70%, var(--bg));
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: pre;
+  overflow: hidden;
+}
+.note-code-vi-bar[hidden] {
+  display: none;
+}
+.note-code-vi-mode {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.note-code.vi-insert .note-code-vi-mode,
+.note-code-vi-mode.cmd {
+  color: var(--text);
+  font-weight: 600;
+}
+.note-code-vi-mode.error {
+  color: var(--danger);
+  font-weight: 600;
+}
+.note-code-vi-caret {
+  display: inline-block;
+  width: 0.55em;
+  height: 1em;
+  vertical-align: text-bottom;
+  background: var(--text);
+  animation: note-code-vi-blink 1s steps(1) infinite;
+}
+@keyframes note-code-vi-blink {
+  50% {
+    opacity: 0;
+  }
+}
+/* Search matches (/, ?, *, #, :s), until :noh. */
+::highlight(vi-search) {
+  background-color: color-mix(in srgb, #e5c07b 40%, transparent);
+}
+::highlight(vi-search-current) {
+  background-color: #e5c07b;
+  color: #1e1e1e;
+}
+
+/* set tabstop (notes-vi-rc.js puts --vi-tabstop on the editor pane). */
+.note-code.vi .note-code-view,
+.note-code.vi .note-code-input,
+.note-code-vi-mirror {
+  tab-size: var(--vi-tabstop, 4);
+}
+
+/* set number / relativenumber: a gutter in its own column. */
+.note-code.vi-numbers .note-code-body {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.note-code.vi-numbers .note-code-body > * {
+  grid-area: 1 / 2;
+}
+.note-code.vi-numbers .note-code-body > .note-code-vi-gutter {
+  grid-area: 1 / 1;
+}
+.note-code-vi-gutter {
+  box-sizing: border-box;
+  padding: calc(1rem + 1px) 0.45rem 1rem 0.5rem;
+  border-right: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+  pointer-events: none;
+}
+.note-code-vi-gutter > div {
+  overflow: hidden;
+}
+.note-code.vi-normal .note-code-vi-gutter > .current,
+.note-code.vi-insert .note-code-vi-gutter > .current {
+  color: var(--text);
+}
+.note-code-vi-gutter.mixed > .current {
+  text-align: left;
+}
+/* The hidden copy the gutter measures: wraps exactly like the code. */
+.note-code-vi-mirror {
+  visibility: hidden;
+  pointer-events: none;
+  padding: 1rem;
+  border: 1px solid transparent;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  line-height: 1.45;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: break-word;
+  font-variant-ligatures: none;
+}
+
+/* Settings → Compendium → Vi Mode. */
+.vi-rc-label {
+  display: block;
+  margin: 0.4rem 0 0.25rem;
+  font-weight: 600;
+}
+.vi-rc {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 9rem;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface2, var(--surface));
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  tab-size: 4;
+  resize: vertical;
+}
+.vi-rc-report {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.82rem;
+}
+.vi-rc-report li {
+  margin: 0.15rem 0;
+}
+.vi-rc-report .ok {
+  color: var(--text);
+}
+.vi-rc-report .muted {
+  color: var(--muted);
+}
+.vi-rc-report .problem {
+  color: var(--danger);
+}
+.vi-rc-report code {
+  font-size: 0.95em;
+}

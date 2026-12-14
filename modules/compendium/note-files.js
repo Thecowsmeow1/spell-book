@@ -21,6 +21,14 @@
   async function attach(list) {
     const node = api.selectedNode()
     if (!node || api.isSealed(node.id)) return
+    if (!files.enabled()) {
+      api.ask({
+        title: 'Attachments are off',
+        message: 'Files can be attached to notes once attachments are turned on: Settings → Data & Backups → Attachments.',
+        alertOnly: true,
+      })
+      return
+    }
     const tooBig = list.filter((file) => file.size > files.MAX_SIZE)
     const metas = []
     const failed = []
@@ -50,6 +58,13 @@
   input.hidden = true
   document.body.appendChild(input)
   const button = document.getElementById('notes-attach')
+  // The paperclip shows only while attachments are on.
+  const showButton = () => {
+    if (button) button.hidden = !files.enabled()
+  }
+  window.addEventListener('spellbook:attachments', showButton)
+  if (window.DataFile && window.DataFile.onChange) window.DataFile.onChange(showButton)
+  showButton()
   if (button) {
     button.addEventListener('mousedown', (e) => e.preventDefault())
     button.addEventListener('click', () => {

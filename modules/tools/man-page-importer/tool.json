@@ -1,0 +1,8 @@
+{
+  "title": "Man page importer",
+  "description": "Help text to a command",
+  "order": 20,
+  "needs": [
+    "spells"
+  ]
+}

@@ -111,6 +111,14 @@
       n.children.forEach(mapIds)
     }
     mapIds(template)
+    // Their Variables too, so chips and tools in the copy find them (not what
+    // is typed in their Value boxes: that belongs to the preset's own note).
+    if (window.NoteEnv) {
+      renames.forEach((to, from) => {
+        const vars = window.NoteEnv.varsOf(from)
+        if (vars.length) window.NoteEnv.setVars(to, vars)
+      })
+    }
     const copy = (n) => {
       let html = api.sanitize(n.html)
       // Links between notes of the template point at their copies.

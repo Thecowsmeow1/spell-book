@@ -6,7 +6,7 @@
  * folder; that's gone.)
  *
  *   spellbook-markdown-<date>.zip
- *     assets/<note id>-<n>.png    images saved in notes
+ *     assets/<note id>-<n>.png    images saved in notes (drawings: .svg)
  *     attachments/<id>-<name>     files attached to notes (note-files.js)
  *     <Tome>/
  *       _tome.md                  the tome: id, name, order, seal
@@ -24,8 +24,12 @@
  *     <!-- spellbook:command {…} --> / <!-- spellbook:script {…} -->
  *   - template sections: the name in bold and a table of the records;
  *     <!-- spellbook:template {schema, records} -->
+ *   - tools: a quote line with the tool's name, then what was typed in it
+ *     (a field that takes a variable: its value);
+ *     <!-- spellbook:tool {tool, title, values, bind} -->
  *   - variable chips: the value, or {{name}} without one
  *   - info boxes: a > [!NOTE] callout
+ *   - drawings: an SVG image
  *   - term links: the term in italics
  *   - attachments: a link to the file in attachments/ (in a one-file
  *     export, the file's name in brackets, since the file can't go along)
@@ -93,7 +97,23 @@
   function noteToMarkdown(html, ctx) {
     const clean = api.sanitize ? api.sanitize(html) : String(html || '')
     const body = new DOMParser().parseFromString(clean, 'text/html').body
-    return blocks(body, ctx).replace(/\n{3,}/g, '\n\n').trim()
+    return squeeze(blocks(body, ctx)).trim()
+  }
+  // No more than one blank line in a row, except inside code blocks.
+  function squeeze(md) {
+    const out = []
+    let end = '' // what closes the code block being read
+    md.split('\n').forEach((line) => {
+      if (end) {
+        if (line.replace(/^[\s>]+/, '').trim() === end) end = ''
+      } else {
+        const open = line.match(/^(?:\s|>|[-*] |\d+\. )*(`{3,})[^`]*$/)
+        if (open) end = open[1]
+        else if (line === '' && out[out.length - 1] === '') return
+      }
+      out.push(line)
+    })
+    return out.join('\n')
   }
 
   // A variable chip or a variable in a code block: its value, or {{name}}.
@@ -104,20 +124,38 @@
 
   const BLOCK_TAGS = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'PRE', 'BLOCKQUOTE', 'HR', 'TABLE', 'LI'])
 
-  // Block-level content, separated by blank lines.
+  // A to-do line's checkbox, as task lists write it.
+  const isTodo = (el) => /^[01]$/.test(el.getAttribute('data-todo') || '')
+  const checkbox = (el) => (el.getAttribute('data-todo') === '1' ? '[x] ' : '[ ] ')
+
+  // Block-level content, separated by blank lines (to-do lines in a row are
+  // one list).
   function blocks(root, ctx) {
     const out = []
+    let todo = false // the last one was a to-do line
     let inline = []
     const flushInline = () => {
       const text = inlineOf(inline, ctx).trim()
-      if (text) out.push(text.split('\n').map(escapeLineStart).join('\n'))
+      if (text) {
+        out.push(text.split('\n').map(escapeLineStart).join('\n'))
+        todo = false
+      }
       inline = []
     }
     root.childNodes.forEach((node) => {
       if (node.nodeType === Node.ELEMENT_NODE && (isBlock(node) || isSpecialBlock(node))) {
         flushInline()
         const md = block(node, ctx)
-        if (md && md.trim()) out.push(md)
+        const isOne = node.tagName !== 'LI' && isTodo(node)
+        if (isOne) {
+          const line = `- ${checkbox(node)}${(md || '').split('\n').join('\n  ')}`
+          if (todo) out[out.length - 1] += `\n${line}`
+          else out.push(line)
+          todo = true
+        } else if (md && md.trim()) {
+          out.push(md)
+          todo = false
+        }
       } else {
         inline.push(node)
       }
@@ -126,11 +164,13 @@
     return out.join('\n\n')
   }
   const isBlock = (el) => BLOCK_TAGS.has(el.tagName)
-  const isSpecialBlock = (el) => el.matches('[data-command-id], [data-script-id], [data-block-section], [data-callout]')
+  const isSpecialBlock = (el) => el.matches('[data-command-id], [data-script-id], [data-block-section], [data-callout], [data-tool], [data-drawing]')
 
   function block(el, ctx) {
     if (el.matches('[data-command-id], [data-script-id]')) return card(el, ctx)
     if (el.matches('[data-block-section]')) return templateSection(el, ctx)
+    if (el.matches('[data-tool]')) return toolBlock(el, ctx)
+    if (el.matches('[data-drawing]')) return drawing(el, ctx)
     if (el.matches('[data-callout]')) {
       const inner = blocks(el, ctx)
       return ['> [!NOTE]', ...inner.split('\n').map((l) => (l ? `> ${l}` : '>'))].join('\n')
@@ -179,7 +219,7 @@
         ? blocks(wrap(own), ctx)
         : inlineOf(own, ctx).trim()
       const indent = ' '.repeat(marker.length)
-      lines.push(`${pad}${marker}${text.split('\n').join(`\n${pad}${indent}`)}`)
+      lines.push(`${pad}${marker}${isTodo(li) ? checkbox(li) : ''}${text.split('\n').join(`\n${pad}${indent}`)}`)
       nested.forEach((sub) => lines.push(list(sub, ctx, depth + 1)))
     })
     return lines.join('\n')
@@ -223,20 +263,21 @@
       if (el.matches('span[data-attachment]')) out += attachmentLink(el, ctx)
       else if (el.matches('span[data-var-id]')) out += escapeText(varText(ctx, el.dataset.varId, el.dataset.varName || el.textContent))
       else if (el.matches('a[data-term-id]')) out += wrapWith('*')
-      else if (el.matches('[data-command-id], [data-script-id], [data-block-section]')) out += `\n\n${block(el, ctx)}\n\n`
+      else if (el.matches('[data-command-id], [data-script-id], [data-block-section], [data-tool]')) out += `\n\n${block(el, ctx)}\n\n`
       else if (tag === 'BR') out += opts.table ? '\n' : '  \n'
       else if (tag === 'B' || tag === 'STRONG') out += wrapWith('**')
       else if (tag === 'I' || tag === 'EM') out += wrapWith('*')
       else if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') out += wrapWith('~~')
       else if (tag === 'U') out += `<u>${inner()}</u>`
       else if (tag === 'SUB' || tag === 'SUP') out += `<${tag.toLowerCase()}>${inner()}</${tag.toLowerCase()}>`
-      else if (tag === 'CODE') out += inlineCode(el.textContent)
+      // (In a table a | would end the cell, also inside code.)
+      else if (tag === 'CODE') out += opts.table ? inlineCode(el.textContent).replace(/\|/g, '\\|') : inlineCode(el.textContent)
       else if (tag === 'A') {
         const href = el.getAttribute('href') || ''
         const text = inner().trim() || escapeText(href)
-        out += href ? `[${text}](<${href.replace(/>/g, '%3E')}>)` : text
+        out += href ? `[${text}](<${href.replace(/>/g, '%3E').replace(/\|/g, '%7C')}>)` : text
       } else if (tag === 'IMG') out += image(el, ctx)
-      else if (isBlock(el)) out += `${opts.table ? '\n' : '\n\n'}${inner()}${opts.table ? '\n' : '\n\n'}`
+      else if (isBlock(el)) out += `${opts.table ? '\n' : '\n\n'}${isTodo(el) ? (el.getAttribute('data-todo') === '1' ? '☑ ' : '☐ ') : ''}${inner()}${opts.table ? '\n' : '\n\n'}`
       else out += inner()
     })
     return out
@@ -254,6 +295,29 @@
     const name = `${safeName(ctx.nodeId, 'note')}-${++ctx.images}.${ext}`
     ctx.files.set(`assets/${name}`, { base64: m[2] })
     return `![${alt}](${'../'.repeat(ctx.depth)}assets/${linkPath(name)})`
+  }
+
+  // Drawings (note-canvas.js) become SVG images, on the background they are
+  // drawn on (the light pen wouldn't show on a white page).
+  function drawing(el, ctx) {
+    let strokes = []
+    try {
+      strokes = JSON.parse(el.dataset.strokes || '[]') || []
+    } catch {}
+    if (!strokes.length) return ''
+    const height = Number(el.dataset.h) || 400
+    const paper = getComputedStyle(document.body).getPropertyValue('--code-bg').trim()
+    const color = /^#[0-9a-f]{3,8}$/i.test(paper) || /^rgba?\([\d\s.,%/]+\)$/i.test(paper) ? paper : '#111827'
+    const shapes = strokes.map(({ c, w, p }) =>
+      p.length <= 2
+        ? `<circle cx="${p[0]}" cy="${p[1]}" r="${w / 2}" fill="${c}"/>`
+        : `<polyline points="${p.join(' ')}" stroke="${c}" stroke-width="${w}"/>`,
+    )
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="${height}" viewBox="0 0 1000 ${height}" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect width="1000" height="${height}" fill="${color}"/>${shapes.join('')}</svg>\n`
+    if (ctx.inline) return `![Drawing](<data:image/svg+xml;base64,${btoa(svg)}>)`
+    const name = `${safeName(ctx.nodeId, 'note')}-${++ctx.images}.svg`
+    ctx.files.set(`assets/${name}`, svg)
+    return `![Drawing](${'../'.repeat(ctx.depth)}assets/${linkPath(name)})`
   }
 
   // Attachments: the file goes in attachments/ (once, however many notes
@@ -323,6 +387,30 @@
       fence(generated, langFor(platform)),
     ].join('\n')
   }
+  // A tool (note-tools.js): its name, then each field kept.
+  function toolBlock(el, ctx) {
+    const read = (text, fallback) => {
+      try {
+        return JSON.parse(text) || fallback
+      } catch {
+        return fallback
+      }
+    }
+    const d = el.dataset
+    const values = read(d.toolValues || '[]', [])
+    const bind = read(d.toolBind || '{}', {})
+    const title = d.toolTitle || d.tool
+    const lines = [
+      `<!-- spellbook:tool ${commentJson({ tool: d.tool, title, values, bind })} -->`,
+      `> **Tool:** ${escapeText(title)}`,
+    ]
+    const rows = [
+      ...values.filter(([key]) => !(key in bind)).map(([key, value]) => `- ${escapeText(key)}: ${value.includes('\n') ? `\n${fence(value, '')}` : inlineCode(value)}`),
+      ...Object.entries(bind).map(([key, b]) => `- ${escapeText(key)}: ${escapeText(varText(ctx, b.id, b.name))} (the variable ${escapeText(b.name)})`),
+    ]
+    if (rows.length) lines.push('', ...rows)
+    return lines.join('\n')
+  }
   const langFor = (name) => {
     try {
       return typeof codeLanguageFor === 'function' ? codeLanguageFor(name) || '' : ''
@@ -339,7 +427,16 @@
       records = JSON.parse(el.dataset.blockRecords || '[]') || []
     } catch {}
     const fields = Array.isArray(schema.fields) ? schema.fields : []
+    // Function fields: their results (note-blocks.js, note-formulas.js).
+    if (fields.some((f) => f && f.type === 'function') && window.NoteBlocks && window.NoteBlocks.withResults && api.cleanBlockSchema) {
+      try {
+        records = records.filter((r) => r && typeof r === 'object')
+        records.forEach((r) => (r.v = r.v && typeof r.v === 'object' ? r.v : {}))
+        window.NoteBlocks.withResults(api.cleanBlockSchema(schema), records)
+      } catch {}
+    }
     const value = (record, f) => {
+      if (f.type === 'function') return escapeText((record._fx && record._fx[f.id] && record._fx[f.id].text) || '')
       if (record.h && typeof record.h[f.id] === 'string') {
         const div = document.createElement('div')
         div.innerHTML = api.sanitize ? api.sanitize(record.h[f.id]) : ''
@@ -349,7 +446,7 @@
       if (f.type === 'checkbox') return v === '1' || v === true ? '✓' : ''
       return escapeText(String(v ?? ''))
     }
-    const out = [`<!-- spellbook:template ${commentJson({ type: el.dataset.blockType || '', from: el.dataset.blockFrom || '', schema, records })} -->`, `**${escapeText(schema.name || 'Template')}**`]
+    const out = [`<!-- spellbook:template ${commentJson({ type: el.dataset.blockType || '', from: el.dataset.blockFrom || '', schema, records, ...(el.dataset.blockView ? { view: JSON.parse(el.dataset.blockView) } : {}) })} -->`, `**${escapeText(schema.name || 'Template')}**`]
     if (fields.length && records.length) {
       out.push('')
       out.push(`| ${fields.map((f) => escapeText(f.label || f.id)).join(' | ')} |`)

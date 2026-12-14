@@ -1,0 +1,656 @@
+/*
+ * The tool kit's styles (kit.js): Spell Book's colors, buttons and boxes, and
+ * the tools' shared parts, for a tool page in modules/tools/<folder>/. Inside
+ * Spell Book the colors follow its theme (kit.js sets them); opened on its
+ * own a page has these defaults. A tool's own styles go in its folder.
+ */
+:root {
+  --bg: #0f1419;
+  --surface: #1a2332;
+  --surface2: #243044;
+  --border: #2d3a4f;
+  --text: #e7ecf3;
+  --muted: #8b9bb4;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --win: #60a5fa;
+  --lin: #34d399;
+  --ws: #f97316;
+  --rs: #fffb00;
+  --kb: #00bfb3;
+  --ar: #a855f7;
+  --danger: #f87171;
+  --success: #4ade80;
+  /* Amber: archived notes, unsaved counts, can't-save warnings. */
+  --warning: #f59e0b;
+  --mono: 'Consolas', 'Cascadia Code', 'Courier New', monospace;
+  --sans: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --code-bg: #0a0e14;
+  --tok-comment: #6b7a93;
+  --tok-string: #86d993;
+  --tok-variable: #6ee7d8;
+  --tok-keyword: #c4a7ff;
+  --tok-function: #7cb7ff;
+  --tok-number: #ffb86b;
+  --tok-flag: #f0c674;
+  --tok-placeholder: #ffb86b;
+  --tok-operator: #ff8fa3;
+  /* Accent used as text color (links, headings). Darkened in light mode,
+     where a bright accent is too faint on a white page. */
+  --accent-text: var(--accent);
+  color-scheme: dark;
+}
+/* Light mode: settings.js changes data-mode; these are the fallback values
+  used when no browser-saved color override exists. */
+:root[data-mode='light'] {
+  --bg: #f3f5f9;
+  --surface: #ffffff;
+  --surface2: #e7ecf4;
+  --border: #cbd3e0;
+  --text: #1b2433;
+  --muted: #566176;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --win: #1d4ed8;
+  --lin: #047857;
+  --ws: #c2410c;
+  --rs: #a16207;
+  --kb: #0f766e;
+  --ar: #7e22ce;
+  --code-bg: #eef1f6;
+  --tok-comment: #7a869a;
+  --tok-string: #1a7f37;
+  --tok-variable: #0b7285;
+  --tok-keyword: #7c3aed;
+  --tok-function: #1d4ed8;
+  --tok-number: #b45309;
+  --tok-flag: #9a6700;
+  --tok-placeholder: #b45309;
+  --tok-operator: #be185d;
+  --danger: #dc2626;
+  --success: #15803d;
+  --warning: #d97706;
+  --accent-text: color-mix(in srgb, var(--accent), #000 30%);
+  color-scheme: light;
+}
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+body {
+  font-family: var(--sans);
+  background: var(--surface);
+  color: var(--text);
+}
+/* A page holds one tool (or several, opened on their own). */
+.tools-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+  min-height: 100vh;
+  padding: 1.25rem 1.5rem;
+}
+/* Inside Spell Book the tool's name is above the frame, not in it. */
+.in-spellbook .tools-grid {
+  padding-top: 0.75rem;
+}
+.in-spellbook .tools-grid > .tool > h2 {
+  display: none;
+}
+/* A tool that fills the page (PowerShell, Bash, the code tables). */
+.tools-grid:has(> .tool-full) {
+  height: 100vh;
+  min-height: 0;
+}
+.tools-grid > .tool-full {
+  flex: 1;
+  min-height: 0;
+}
+a {
+  color: var(--accent-text);
+}
+textarea,
+pre,
+code {
+  tab-size: 4;
+}
+code {
+  font-family: var(--mono);
+}
+pre.cmd {
+  background: var(--code-bg);
+  color: var(--code-fg, var(--text));
+  border: 1px solid var(--code-border, var(--border));
+  border-radius: 6px;
+  padding: 1rem;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  position: relative;
+  font-variant-ligatures: none;
+}
+.form-hint {
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 0.25rem;
+}
+.btn {
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 0.45rem 0.9rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s;
+}
+.btn:hover {
+  background: var(--accent-hover);
+}
+.btn.secondary {
+  background: var(--surface2);
+  /* Theme text, not .btn's white: surface2 is pale in light mode. */
+  color: var(--text);
+}
+.btn.secondary:hover {
+  background: color-mix(in srgb, var(--surface2), var(--text) 14%);
+}
+.btn.danger {
+  background: #b91c1c;
+}
+.btn.danger:hover {
+  background: #991b1b;
+}
+.btn.sm {
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn:disabled:hover {
+  background: revert-layer;
+}
+a.btn {
+  display: inline-block;
+  text-decoration: none;
+}
+[hidden] {
+  display: none !important;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--border), var(--text) 25%);
+}
+
+
+/* ─── The tools (from the Tools tab of v7.3) ─────────────────────────── */
+.tool {
+  max-width: 60rem;
+}
+/* A tool that fills the panel and scrolls inside itself. */
+.tool.tool-full {
+  max-width: none;
+}
+.tool-full:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 28rem;
+}
+.tool-full .notes {
+  margin-bottom: 0.75rem;
+}
+.tool h2 {
+  margin-bottom: 0.35rem;
+  font-size: 1.25rem;
+}
+.tool .notes {
+  margin-bottom: 1.25rem;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 0.87rem;
+}
+/* Context help on the crontab and regex interpreters (tools-help.js). */
+.cron-fields {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+.cron-field {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: 0.45rem 0.3rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+.cron-field:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.cron-field.current {
+  background: var(--surface2);
+  border-color: var(--accent);
+}
+.cron-field code {
+  max-width: 100%;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cron-field-name {
+  font-size: 0.78rem;
+}
+.cron-field-range,
+.tool-help-label {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+.tool-context {
+  min-height: 2.6em;
+  margin: 0.6rem 0 0.4rem;
+  padding: 0.45rem 0.7rem;
+  background: var(--surface2);
+  border-radius: 6px;
+  font-size: 0.83rem;
+}
+.tool-context code {
+  font-family: var(--mono);
+  font-weight: 700;
+}
+.tool-examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.4rem;
+}
+.tool-chip {
+  padding: 0.15rem 0.6rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.tool-chip:hover {
+  border-color: var(--accent);
+}
+.tool-reference {
+  margin-top: 0.9rem;
+  font-size: 0.82rem;
+}
+.tool-reference summary {
+  cursor: pointer;
+}
+.tool-reference-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.5rem 1.5rem;
+}
+.tool-reference h3 {
+  margin: 0.7rem 0 0.4rem;
+  font-size: 0.85rem;
+}
+.tool-reference dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  align-items: baseline;
+  gap: 0.3rem 0.7rem;
+  margin: 0;
+}
+.tool-reference dd {
+  margin: 0;
+  color: var(--muted);
+}
+.tool-reference .tool-chip,
+.tool-reference code {
+  font-family: var(--mono);
+  border-radius: 6px;
+}
+@media (max-width: 700px) {
+  .cron-fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.tool-output .usage-list {
+  margin: 0.3rem 0 0;
+  padding-left: 1.2rem;
+}
+/* Code reference tables (tools-codes.js): the table scrolls, its headings stay. */
+.tool.tool-codes {
+  max-width: none;
+}
+.tool-codes:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 24rem;
+}
+/* A medium search box, with the Group list beside it. */
+.codes-controls > label:first-child {
+  flex: 0 1 27rem;
+}
+.codes-controls > label:last-child {
+  flex: 0 1 18rem;
+}
+.codes-source {
+  margin: -0.75rem 0 1rem;
+  font-size: 0.8rem;
+}
+.codes-source a {
+  color: var(--accent-text);
+}
+.codes-count {
+  margin: 0.5rem 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.codes-controls {
+  max-width: 60rem;
+}
+/* As wide as the table, up to the panel's width. */
+.codes-scroll {
+  flex: 0 1 auto;
+  align-self: flex-start;
+  max-width: 100%;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.codes-table {
+  width: auto;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+.codes-table th,
+.codes-table td {
+  padding: 0.4rem 0.7rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.codes-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface2);
+  font-size: 0.78rem;
+}
+/* Resized (tools-codes.js): the columns keep their widths, and the table
+   scrolls sideways when they're wider than the panel. */
+.codes-table.sized {
+  table-layout: fixed;
+}
+.codes-table.sized th,
+.codes-table.sized td {
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+/* A heading is the button that sorts its column. */
+.codes-sort {
+  display: block;
+  width: 100%;
+  padding: 0 0.6rem 0 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.codes-sort:hover {
+  color: var(--accent-text);
+}
+.codes-table th[aria-sort] .codes-sort::after {
+  margin-left: 0.35rem;
+  color: var(--accent-text);
+  content: '▲';
+}
+.codes-table th[aria-sort='descending'] .codes-sort::after {
+  content: '▼';
+}
+/* A wide table: up to 1920 px, its short columns fitted and the last one
+   taking the rest and wrapping. Once resized, the set widths win. */
+.codes-wide .codes-table:not(.sized) {
+  width: min(1920px, 100%);
+}
+/* Only until it is resized: then the frame, and its scrollbar, follow the
+   table's edge as they do on the other code tables. */
+.codes-wide .codes-scroll:has(> .codes-table:not(.sized)) {
+  width: min(1920px, 100%);
+}
+.codes-wide .codes-table:not(.sized) th:not(:last-child),
+.codes-wide .codes-table:not(.sized) td:not(:last-child) {
+  width: 1%;
+  white-space: nowrap;
+}
+/* In a narrow window the summary keeps room to read, and the table scrolls. */
+.codes-wide .codes-table:not(.sized) th:last-child {
+  min-width: 18rem;
+}
+.codes-wide .codes-table:not(.sized) td:last-child {
+  min-width: 18rem;
+}
+.codes-wide .codes-table td:last-child {
+  overflow-wrap: anywhere;
+}
+.codes-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.codes-resizer::after {
+  content: '';
+  position: absolute;
+  top: 20%;
+  right: 3px;
+  bottom: 20%;
+  width: 2px;
+  background: var(--border);
+  border-radius: 1px;
+}
+.codes-resizer:hover::after,
+.codes-resizer:focus-visible::after,
+.codes-resizer.dragging::after {
+  background: var(--accent);
+}
+.codes-table tbody tr:hover {
+  background: var(--surface2);
+}
+/* A row filtered out takes no height but still counts for the column widths,
+   so searching doesn't make the columns jump. */
+.codes-table tr[hidden] {
+  display: table-row;
+  visibility: collapse;
+}
+.codes-code {
+  font-family: var(--mono);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.codes-group {
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+.tool .form-group {
+  margin-bottom: 0.6rem;
+}
+.tool > label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin-top: 0.75rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.tool-row + .tool-row {
+  margin-top: 0.75rem;
+}
+.tool-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.tool-row[hidden],
+.man-import-forms[hidden] {
+  display: none;
+}
+.tool-row > label {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 8rem;
+  gap: 0.2rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.tool-row input,
+.tool-row select,
+.tool textarea {
+  width: 100%;
+  padding: 0.4rem 0.55rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+.tool textarea {
+  min-height: 8rem;
+  resize: vertical;
+}
+.tool-output {
+  margin-top: 0.6rem;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tool-output.error {
+  color: var(--danger);
+}
+.tool-output table {
+  margin-top: 0.4rem;
+}
+.tool-output mark {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 2px;
+  color: inherit;
+}
+.tool pre.cmd {
+  max-height: 28rem;
+  margin-top: 0.5rem;
+  overflow: auto;
+}
+
+/* Man page importer (man-import.js). */
+.man-import textarea.man-source {
+  min-height: 14rem;
+}
+.man-import-result[hidden] {
+  display: none;
+}
+.man-import-result {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+.man-import-forms {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.man-import-forms legend {
+  margin-bottom: 0.2rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.man-import-forms label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.man-import-preview {
+  padding: 0.5rem 0.65rem;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.man-import-summary {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.man-import-summary code {
+  font-family: var(--mono);
+}
+.man-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.man-import-actions a {
+  color: var(--accent-text);
+}
+
+/* In a Compendium note (kit.js, ?spellbook-note) the tool is the same as on
+   the Tools tab; a field that takes a note variable is marked. */
+.in-note .note-bound {
+  border-color: var(--accent);
+  border-style: dashed;
+}

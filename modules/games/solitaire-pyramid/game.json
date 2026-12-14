@@ -1,0 +1,5 @@
+{
+  "title": "Pyramid Solitaire",
+  "description": "Remove pairs of cards that add up to 13 to clear the pyramid.",
+  "order": 60
+}

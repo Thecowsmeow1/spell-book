@@ -1,7 +1,7 @@
 /*
  * Note width (Compendium): Expand on, the note's text fills the editor pane
- * (fits the screen). Expand off, the text is a centered column of a width you
- * set by dragging its right edge (double-click the edge for the default).
+ * (fits the screen). Expand off, the text is a column on the left, of a width
+ * you set by dragging its right edge (double-click the edge for the default).
  * One setting for every note, saved in this browser. Controls: the Expand
  * button at the end of the note toolbar, and Settings → Compendium.
  */
@@ -32,7 +32,7 @@
             <label><input name="note-width" type="radio" value="fixed"/> Set width</label>
             <label class="note-width-px"><input id="note-width-px" max="3000" min="360" step="10" type="number"/> px</label>
             <span class="form-hint">The same as the ↔ Expand button at the end of the note
-              toolbar. With a set width, the note's text is a centered column: drag its
+              toolbar. With a set width, the note's text is a column on the left: drag its
               right edge to resize it, or double-click the edge for the default.</span>
           </fieldset>
         </div>`
@@ -66,17 +66,35 @@
   handle.setAttribute('aria-label', 'Note width')
   pane.appendChild(handle)
 
+  // Where the note's text ends on the right.
+  const textRight = () => {
+    const box = editor.getBoundingClientRect()
+    return box.left + editor.clientLeft + editor.clientWidth - parseFloat(getComputedStyle(editor).paddingRight)
+  }
+
   function placeHandle() {
     const shown = !state.expand && editor.offsetParent !== null && !pane.classList.contains('is-empty')
     handle.hidden = !shown
     if (!shown) return
     const box = editor.getBoundingClientRect()
     const own = pane.getBoundingClientRect()
-    // Just right of the text (inside the padding, clear of the scrollbar).
-    const textRight = box.left + editor.clientLeft + editor.clientWidth - parseFloat(getComputedStyle(editor).paddingRight)
-    handle.style.top = `${Math.round(box.top - own.top)}px`
-    handle.style.height = `${Math.round(box.height)}px`
-    handle.style.left = `${Math.round(textRight - own.left + 6)}px`
+    // As tall as the visible column: in Branch view the open note may be a
+    // few lines in a long scrolling page, so the edge runs down the whole
+    // page there rather than beside that note alone, just outside the notes'
+    // boxes (on their border it can't be seen). Otherwise just right of the
+    // text (inside the padding, clear of the scrollbar).
+    const branch = document.getElementById('notes-branch')
+    const inBranch = Boolean(branch && branch.offsetParent !== null && branch.contains(editor))
+    const column = inBranch ? branch.getBoundingClientRect() : box
+    const right = inBranch
+      ? column.left + branch.clientLeft + branch.clientWidth - parseFloat(getComputedStyle(branch).paddingRight) + 2
+      : textRight() + 6
+    const top = Math.max(column.top, own.top)
+    const bottom = Math.min(column.bottom, own.bottom)
+    handle.hidden = bottom - top < 20
+    handle.style.top = `${Math.round(top - own.top)}px`
+    handle.style.height = `${Math.round(bottom - top)}px`
+    handle.style.left = `${Math.round(right - own.left)}px`
   }
 
   function apply() {
@@ -120,13 +138,14 @@
     e.preventDefault()
     handle.setPointerCapture(e.pointerId)
     document.body.classList.add('note-width-resizing')
+    const startX = e.clientX
+    // A width wider than the screen shows as the screen's width: dragging
+    // starts from what is shown.
+    const style = getComputedStyle(editor)
+    const shown = editor.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    const startWidth = state.width > shown + 60 ? shown : state.width
     const move = (ev) => {
-      const box = editor.getBoundingClientRect()
-      const center = box.left + editor.clientLeft + editor.clientWidth / 2
-      // The padding is reckoned on the whole width, scrollbar included.
-      const scrollbar = box.width - editor.clientWidth - 2 * editor.clientLeft
-      // Centered: the column grows on both sides as the edge moves.
-      state.width = clampWidth(2 * (ev.clientX - 6 - center) + scrollbar)
+      state.width = clampWidth(startWidth + ev.clientX - startX)
       apply()
     }
     const up = () => {
@@ -147,6 +166,9 @@
   new ResizeObserver(placeHandle).observe(editor)
   new ResizeObserver(placeHandle).observe(pane)
   window.addEventListener('resize', placeHandle)
+  // and as the page scrolls or another note opens.
+  pane.addEventListener('scroll', placeHandle, true)
+  new MutationObserver(placeHandle).observe(pane, { attributes: true, attributeFilter: ['class'] })
 
   window.NoteWidth = {
     reset() {

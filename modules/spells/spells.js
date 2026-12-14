@@ -260,6 +260,7 @@ function parseCommandTemplate(command) {
   let position = 0
   let choiceIndex = 0
   let toggleIndex = 0
+  const unmatched = new Set() // places of [ that nothing closes
 
   function readNodes(stopAtClosingBracket = false) {
     // Convert one level of template text into a small AST. Returning `closed`
@@ -313,18 +314,22 @@ function parseCommandTemplate(command) {
       }
 
       // Optional field or optional group.
-      if (character === '[') {
+      if (character === '[' && !unmatched.has(position)) {
         // Read the contents recursively because optional groups may contain
         // fields or another optional group.
         const groupStart = position
+        const indexes = [choiceIndex, toggleIndex]
         position += 1
 
         const parsedGroup = readNodes(true)
 
-        // Treat unmatched opening brackets as normal command text.
+        // Treat unmatched opening brackets as normal command text, and read
+        // what follows again: it can still hold fields.
         if (!parsedGroup.closed) {
-          text += source.slice(groupStart)
-          break
+          unmatched.add(groupStart)
+          position = groupStart
+          ;[choiceIndex, toggleIndex] = indexes
+          continue
         }
 
         const innerText = source.slice(groupStart + 1, position - 1)
@@ -4555,11 +4560,19 @@ function applyImportSession() {
     return
   }
   changed.forEach(({ current, incoming, diffs }) => {
+    const oldCommand = current.command
     diffs.forEach(({ field, type }) => {
       current[field] = type === 'list' ? [...incoming[field]] : incoming[field]
     })
-    if (session.kind === 'commands' && !(current.variables || []).length) {
+    if (session.kind !== 'commands') return
+    if (!(current.variables || []).length) {
       current.variables = extractPlaceholders(current.command)
+    } else if (current.command !== oldCommand && incoming.present && !incoming.present.includes('variables')) {
+      // A file without a variables column: they follow the new command (ones
+      // added by hand, not from the old command, stay).
+      const old = new Set(extractPlaceholders(oldCommand))
+      const now = extractPlaceholders(current.command)
+      current.variables = [...now, ...current.variables.filter((name) => !old.has(name) && !now.includes(name))]
     }
   })
 
@@ -5679,6 +5692,31 @@ load()
 loadScripts()
 loadTerms()
 loadItemBaselines()
+
+// Another tab of this browser changed the entries: read them again, so this
+// tab doesn't write its older lists back over them.
+if (window.DataFile && window.DataFile.onElsewhere) {
+  const LIST_KEYS = [STORAGE_KEY, TRASH_STORAGE_KEY, BASELINE_STORAGE_KEY, SCRIPTS_KEY, TERMS_KEY, ...Object.values(BASELINE_KEYS)]
+  window.DataFile.onElsewhere((keys) => {
+    if ([...keys].some((key) => key.startsWith('spellbook_trash_'))) renderTrash()
+    if (!LIST_KEYS.some((key) => keys.has(key))) return
+    const chosen = () => {
+      const id = { commands: selectedId, scripts: selectedScriptId, terms: selectedTermId }[currentView]
+      return JSON.stringify(entriesFor(currentView).find((item) => item.id === id) || null)
+    }
+    const before = chosen()
+    load()
+    loadScripts()
+    loadTerms()
+    loadItemBaselines()
+    // The Import Manager compares with the lists: compare again.
+    if (importSession) openImportManager(importSession.kind, importSession.fileName, importSession.rows.map((row) => row.incoming))
+    renderTrash()
+    renderList()
+    // (Not redrawn for nothing: it holds the values typed for a command.)
+    if (chosen() !== before) renderDetail()
+  })
+}
 renderTrash()
 renderTagFilter()
 renderList()

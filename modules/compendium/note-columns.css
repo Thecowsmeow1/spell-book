@@ -1,0 +1,87 @@
+/* Columns in notes (note-columns.js). In a row under 480 pixels wide each
+   column's basis becomes huge, so they wrap under each other; in a wider one
+   it is 0 and their shares (flex-grow) set the widths. */
+.notes-editor .note-columns {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+}
+.note-column {
+  flex: 50 1 max(0px, calc((480px - 100%) * 999));
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2.15rem;
+  overflow-x: auto;
+  outline: none;
+}
+/* Read-only notes have no line between them. */
+.note-column + .note-column {
+  margin-left: clamp(0px, calc((100% - 480px) * 999), 17px);
+}
+.note-columns-divider {
+  position: relative;
+  flex: 0 0 17px;
+  cursor: col-resize;
+  outline: none;
+  touch-action: none;
+}
+.note-columns-divider::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0.6rem;
+  left: 8px;
+  width: 1px;
+  background: var(--border);
+}
+.note-columns-divider:is(:hover, :active, :focus-visible)::after {
+  left: 7px;
+  width: 3px;
+  background: var(--accent);
+  border-radius: 2px;
+}
+.note-columns-bar {
+  position: absolute;
+  z-index: 5;
+  top: -17px;
+  right: 0;
+  display: flex;
+  gap: 2px;
+  padding: 1px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+}
+.note-columns:is(:hover, :focus-within) > .note-columns-bar {
+  opacity: 1;
+  pointer-events: auto;
+}
+.note-columns-bar button {
+  padding: 0 0.4rem;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 0.7rem;
+  line-height: 16px;
+  cursor: pointer;
+}
+.note-columns-bar button:is(:hover, :focus-visible):not(:disabled) {
+  background: var(--border);
+  color: var(--text);
+}
+.note-columns-bar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+/* An archived note: no bar, and the lines don't move. */
+.notes-editor[contenteditable='false'] .note-columns-bar {
+  display: none;
+}
+.notes-editor[contenteditable='false'] .note-columns-divider {
+  pointer-events: none;
+}
