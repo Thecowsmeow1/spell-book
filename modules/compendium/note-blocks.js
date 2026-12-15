@@ -261,6 +261,11 @@
     return rows
   }
 
+  // Two numbers as text. Ones that differ only past their first 15 digits are
+  // told apart by note-formulas.js.
+  const byNumber = (a, b) =>
+    (Number.parseFloat(a) || 0) - (Number.parseFloat(b) || 0) || (a !== b && window.NoteFormulas ? window.NoteFormulas.compareNumbers(a, b) : 0)
+
   // Records in the order shown: by the sort field if the template has one.
   function ordered(records, schema) {
     const sortField = schema.fields.find((f) => f.sort && f.type !== 'function')
@@ -269,7 +274,7 @@
     const key = (r) => keys.get(r)
     const compare =
       sortField.type === 'number'
-        ? (a, b) => (Number.parseFloat(key(a)) || 0) - (Number.parseFloat(key(b)) || 0)
+        ? (a, b) => byNumber(key(a), key(b))
         : (a, b) => key(a).localeCompare(key(b), undefined, { numeric: true })
     // Records without a value go last; the rest keep their order when equal.
     return [...records].sort((a, b) => (!key(a) - !key(b)) || compare(a, b))
@@ -656,7 +661,7 @@
     const numeric = f.type === 'number' || (f.type === 'function' && records.every((r) => !key(r) || /^-?[\d.]+(e[-+]?\d+)?$/i.test(key(r))))
     const compare =
       numeric
-        ? (a, b) => (Number.parseFloat(key(a)) || 0) - (Number.parseFloat(key(b)) || 0)
+        ? (a, b) => byNumber(key(a), key(b))
         : (a, b) => key(a).localeCompare(key(b), undefined, { numeric: true, sensitivity: 'base' })
     // Empty values last either way.
     return [...records].sort((a, b) => (!key(a) - !key(b)) || compare(a, b) * dir)
