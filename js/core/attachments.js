@@ -20,11 +20,16 @@
  * and files the notes link to but this browser lacks come from them.
  *
  * Files no note links to (Trash included) are deleted when Spell Book starts,
- * from this browser and from the folder (pruneFolder: only when the notes
- * here are the data file's, and never most of the folder at once). Not
+ * from this browser and from the folder (linkedAnywhere: a file the linked
+ * data file's notes use is kept too, and never most of the folder goes at once). Not
  * during a session, so a chip brought back with Ctrl+Z still has its file.
  * The server's are removed only by Clean Up in Settings, which asks first:
  * other browsers share the server and may have notes that link to them.
+ *
+ * Attachments are off until turned on (Settings → Data → Attachments, kept
+ * in the data file as spellbook_attachments_on_v1): until then the note
+ * toolbar has no paperclip, dropped or pasted files aren't attached and the
+ * folder banner isn't shown. Files already attached still open.
  *
  * The folder's permission is per browser (like the data file's), so it's kept
  * in IndexedDB ("spellbook_handles"), not in the data file.
@@ -43,7 +48,17 @@ window.Attachments = (() => {
   const MAX_SIZE = 100 * 1024 * 1024
   const ID = /^[0-9a-f]{64}$/
   // A link in a note, as saved (the notes are JSON, so its quote may be escaped).
-  const LINK = /data-attachment=\\?"([0-9a-f]{64})/g
+  // (In the data file it is escaped once more.)
+  const LINK = /data-attachment=\\*"([0-9a-f]{64})/g
+
+  const ON_KEY = 'spellbook_attachments_on_v1'
+  const enabled = () => {
+    try {
+      return localStorage.getItem(ON_KEY) === '1'
+    } catch {
+      return false
+    }
+  }
 
   const listeners = new Set()
   const notify = () =>
@@ -171,6 +186,18 @@ window.Attachments = (() => {
       if (typeof value !== 'string' || !value.includes('data-attachment')) continue
       for (const m of value.matchAll(LINK)) ids.add(m[1])
     }
+    return ids
+  }
+
+  // The same, with what the linked data file's notes link to: this browser's
+  // notes may be older than the file's (or have changes not saved yet), and a
+  // file either of them uses is kept. null when the file can't be read now,
+  // so nothing is deleted.
+  async function linkedAnywhere(options) {
+    const ids = linked(options)
+    const text = await window.DataFile.fileText()
+    if (!ids || text === null) return null
+    for (const m of text.matchAll(LINK)) ids.add(m[1])
     return ids
   }
 
@@ -333,7 +360,7 @@ window.Attachments = (() => {
 
   // Drops this browser's copies of files no note links to.
   async function pruneLocal() {
-    const wanted = linked()
+    const wanted = await linkedAnywhere()
     // Nothing loaded (or no notes at all): leave everything as it is.
     if (!wanted || !window.DataFile.getItem('spellbook_notes_v1')) return 0
     let dropped = 0
@@ -347,12 +374,11 @@ window.Attachments = (() => {
   }
 
   // On start: deletes the folder's files that no note links to. Skipped
-  // unless the notes here are the data file's (it loaded, or no data file is
-  // linked), and when it would delete more than half of a folder of over
+  // when the linked data file can't be read, and when it would delete more than half of a folder of over
   // five files (Settings then shows them for Clean Up).
   let skippedPrune = 0
   async function pruneFolder() {
-    const wanted = linked()
+    const wanted = await linkedAnywhere()
     if (!wanted || !window.DataFile.getItem('spellbook_notes_v1')) return 0
     const data = await window.DataFile.getState().catch(() => null)
     if (!data || (data.name && data.permission !== 'granted')) return 0
@@ -381,7 +407,7 @@ window.Attachments = (() => {
   // Files in the folder and on the server that no note here links to.
   // (ask: from a click, so the browser may ask about the folder.)
   async function unlinkedElsewhere({ ask = false } = {}) {
-    const wanted = linked({ collect: true })
+    const wanted = await linkedAnywhere({ collect: true })
     const out = { folder: [], remote: [], checked: Boolean(wanted) }
     if (!wanted) return out
     const handle = await usableFolder(ask).catch(() => null)
@@ -580,7 +606,7 @@ window.Attachments = (() => {
   } catch {}
   let offering = false
   async function offerFolder() {
-    if (offering || document.getElementById('attachments-banner')) return
+    if (offering || document.getElementById('attachments-banner') || !enabled()) return
     offering = true
     try {
       if (!folderSupported() || remoteOn() || (await folderHandle())) return
@@ -618,6 +644,23 @@ window.Attachments = (() => {
     }
   }
 
+  // Turning attachments on asks about the folder at once (even after an
+  // earlier "Not now"); off takes the banner away.
+  function setEnabled(on) {
+    try {
+      if (on) localStorage.setItem(ON_KEY, '1')
+      else localStorage.removeItem(ON_KEY)
+    } catch {}
+    if (on) {
+      window.DataFile.setLocal(OFFERED_KEY, null)
+      offerFolder()
+    } else document.getElementById('attachments-banner')?.remove()
+    window.dispatchEvent(new Event('spellbook:attachments'))
+    notify()
+  }
+  // Loaded from a data file or a backup, or cleared by Clear Settings.
+  window.addEventListener('storage', (e) => e.key === ON_KEY && window.dispatchEvent(new Event('spellbook:attachments')))
+
   // ── Settings → Data: Attachments
   function buildSettings() {
     const panel = document.querySelector('.settings-panel[data-panel="data"]')
@@ -628,6 +671,10 @@ window.Attachments = (() => {
       return node
     }
     const button = (id, text, primary = false) => el('button', { type: 'button', id, className: primary ? 'btn' : 'btn secondary' }, text)
+    // On / off: off hides everything below and the paperclip in notes.
+    const onBox = el('input', { type: 'checkbox', id: 'attachments-on' })
+    const onLabel = el('label', { className: 'attachments-on' }, onBox, ' Attach files to Compendium notes')
+    const body = el('div', { id: 'attachments-body' })
     const status = el('p', { className: 'datafile-status', id: 'attachments-status' })
     const choose = button('btn-attachments-folder', 'Choose Folder…')
     const reconnect = button('btn-attachments-reconnect', 'Reconnect', true)
@@ -638,6 +685,10 @@ window.Attachments = (() => {
       'div',
       { className: 'settings-data-section', id: 'attachments-section' },
       el('h3', {}, 'Attachments'),
+      onLabel,
+      body,
+    )
+    body.append(
       el(
         'p',
         { className: 'form-hint' },
@@ -646,11 +697,17 @@ window.Attachments = (() => {
       status,
       el('div', { className: 'settings-data-actions' }, choose, reconnect, syncNow, forget, clean),
     )
+    onBox.addEventListener('change', () => {
+      setEnabled(onBox.checked)
+      render()
+    })
     const after = document.getElementById('datafile-section')
     if (after) after.after(section)
     else panel.append(section)
 
     const render = async () => {
+      onBox.checked = enabled()
+      body.hidden = !onBox.checked
       const st = await state()
       const parts = [st.count ? `${st.count} attachment${st.count === 1 ? '' : 's'} (${formatSize(st.bytes)}) in this browser.` : 'No attachments in this browser.']
       if (st.missing) parts.push(`${st.missing} linked in notes but not here yet${st.folder || st.remote ? '' : ': choose the folder that holds them'}.`)
@@ -702,7 +759,7 @@ window.Attachments = (() => {
         const found = await unlinkedElsewhere({ ask: true })
         const total = found.folder.length + found.remote.length
         if (!found.checked) {
-          alert('The notes aren’t loaded yet, so nothing can be checked. Try again in a moment.')
+          alert('The notes or the linked data file can’t be read yet, so nothing can be checked. Allow the data file (Reconnect) and try again.')
           return
         }
         if (!total) {
@@ -743,6 +800,9 @@ window.Attachments = (() => {
     chooseFolder,
     // Shows the "attachments folder next to your data file" banner if it applies.
     offerFolder,
+    // Whether attachments are turned on (Settings → Data → Attachments).
+    enabled,
+    setEnabled,
     reconnectFolder,
     forgetFolder,
     folderSupported,

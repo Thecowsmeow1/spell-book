@@ -16,7 +16,7 @@
   button.type = 'button'
   button.className = 'notes-tool'
   button.id = 'notes-callout'
-  button.title = 'Info box: insert at the cursor, or click again inside one to remove it'
+  button.title = 'Info box: insert at the cursor, or click again inside one to take the box away and keep its text'
   button.setAttribute('aria-label', 'Info box')
   button.innerHTML =
     '<svg aria-hidden="true" fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 8h.01"></path></svg>'

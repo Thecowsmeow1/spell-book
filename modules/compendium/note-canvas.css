@@ -1,0 +1,291 @@
+/* Sticky notes and drawings (note-canvas.js). */
+.notes-editor {
+  position: relative;
+}
+
+/* ─── Sticky notes ─── */
+.note-sticky {
+  position: absolute;
+  z-index: 3;
+  width: 260px;
+  min-width: 120px;
+  max-width: 100%;
+  min-height: 70px;
+  box-sizing: border-box;
+  padding: 0 0.7rem 0.5rem;
+  overflow: auto;
+  border-radius: 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  background: var(--sticky-bg);
+  color: #1f2328;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+.note-sticky[data-sticky='yellow'] { --sticky-bg: #fde68a; --sticky-bar: #fcd34d; }
+.note-sticky[data-sticky='green'] { --sticky-bg: #bbf7d0; --sticky-bar: #86efac; }
+.note-sticky[data-sticky='blue'] { --sticky-bg: #bfdbfe; --sticky-bar: #93c5fd; }
+.note-sticky[data-sticky='pink'] { --sticky-bg: #fbcfe8; --sticky-bar: #f9a8d4; }
+.note-sticky[data-sticky='purple'] { --sticky-bg: #ddd6fe; --sticky-bar: #c4b5fd; }
+.note-sticky.moving {
+  opacity: 0.85;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+.note-sticky p {
+  margin: 0 0 0.35rem;
+}
+/* Checkboxes and finished items, dark enough for the light paper. */
+.notes-editor .note-sticky [data-todo='0']::before {
+  border-color: #4b5563;
+}
+.notes-editor .note-sticky [data-todo='1'] {
+  color: #4b5563;
+}
+.note-sticky a {
+  color: #1d4ed8;
+}
+.note-sticky-bar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin: 0 -0.7rem 0.4rem;
+  padding: 0.2rem 0.35rem 0.2rem 0.6rem;
+  background: var(--sticky-bar);
+  cursor: grab;
+  user-select: none;
+}
+.note-sticky.moving .note-sticky-bar {
+  cursor: grabbing;
+}
+.note-sticky-colors {
+  display: flex;
+  flex: 1;
+  gap: 0.25rem;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.note-sticky:hover .note-sticky-colors,
+.note-sticky:focus-within .note-sticky-colors {
+  opacity: 1;
+}
+.note-sticky-dot {
+  width: 0.75rem;
+  height: 0.75rem;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.note-sticky-dot.sticky-yellow { background: #fde68a; }
+.note-sticky-dot.sticky-green { background: #bbf7d0; }
+.note-sticky-dot.sticky-blue { background: #bfdbfe; }
+.note-sticky-dot.sticky-pink { background: #fbcfe8; }
+.note-sticky-dot.sticky-purple { background: #ddd6fe; }
+.note-sticky-delete {
+  padding: 0 0.3rem;
+  border: 0;
+  background: none;
+  color: #1f2328;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+/* Read only (Archive, sealed): no bar buttons. (Branch view's other notes look
+   as they do when selected.) */
+.notes-editor:not([contenteditable='true'], .looks-editable) .note-sticky-bar button {
+  display: none;
+}
+
+/* ─── Drawings ─── */
+.note-drawing {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+.note-drawing-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+.note-drawing-gap {
+  width: 0.5rem;
+}
+.note-drawing-pen,
+.note-drawing-size {
+  width: 1.35rem;
+  height: 1.35rem;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.note-drawing-pen {
+  background: var(--pen);
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.6);
+}
+.note-drawing-size {
+  display: grid;
+  place-items: center;
+  background: none;
+}
+.note-drawing-size::after {
+  content: '';
+  width: var(--dot);
+  height: var(--dot);
+  border-radius: 50%;
+  background: var(--text);
+}
+.note-drawing-pen.on,
+.note-drawing-size.on {
+  border-color: var(--accent);
+}
+.note-drawing-tool.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* Your own colors after the usual ones, then + for another. */
+.note-drawing-colors,
+.note-drawing-chosen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+.note-drawing-chosen {
+  margin-left: 0.3rem;
+  padding-left: 0.6rem;
+  border-left: 1px solid var(--border);
+}
+.note-drawing-chosen[hidden] {
+  display: none;
+}
+.note-drawing-line {
+  width: 1px;
+  height: 1.1rem;
+  margin: 0 0.15rem;
+  background: var(--border);
+}
+.note-drawing-more {
+  width: 1.35rem;
+  height: 1.35rem;
+  padding: 0;
+  background: none;
+  border: 1px dashed var(--muted);
+  border-radius: 50%;
+  color: var(--muted);
+  line-height: 1;
+  cursor: pointer;
+}
+.note-drawing-more:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.note-drawing-more:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.note-drawing-mixer {
+  position: fixed;
+  z-index: 60;
+  display: grid;
+  gap: 0.45rem;
+  width: 15rem;
+  padding: 0.6rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+.note-drawing-mixer[hidden] {
+  display: none;
+}
+.note-drawing-mixer-top,
+.note-drawing-mixer-row,
+.note-drawing-mixer-buttons {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.note-drawing-mixer-shown {
+  flex: 1;
+  height: 1.8rem;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.note-drawing-mixer input:not([type='range']) {
+  padding: 0.2rem 0.35rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+}
+.note-drawing-mixer-hex {
+  width: 5.2rem;
+  font-family: var(--mono) !important;
+}
+.note-drawing-mixer-row {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.note-drawing-mixer-row input[type='number'] {
+  width: 3.6rem;
+}
+.note-drawing-mixer-row input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  height: 0.6rem;
+  margin: 0;
+  appearance: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.note-drawing-mixer-row input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 0.9rem;
+  height: 0.9rem;
+  background: #fff;
+  border: 2px solid #374151;
+  border-radius: 50%;
+}
+.note-drawing-mixer-row input[type='range']::-moz-range-thumb {
+  width: 0.7rem;
+  height: 0.7rem;
+  background: #fff;
+  border: 2px solid #374151;
+  border-radius: 50%;
+}
+.note-drawing-delete {
+  padding: 0 0.35rem;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 1.1rem;
+  cursor: pointer;
+}
+.note-drawing-canvas {
+  display: block;
+  width: 100%;
+  background: var(--code-bg, var(--surface));
+  touch-action: none;
+  cursor: crosshair;
+  outline: none;
+}
+.note-drawing-canvas:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.note-drawing.erasing .note-drawing-canvas {
+  cursor: cell;
+}
+.note-drawing.selecting .note-drawing-canvas {
+  cursor: default;
+}
+.notes-editor:not([contenteditable='true'], .looks-editable) .note-drawing-bar {
+  display: none;
+}

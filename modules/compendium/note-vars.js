@@ -257,6 +257,7 @@
     // A renamed variable changes the name saved with its chips.
     if (draw(editor)) api.markDirty()
     redrawCode()
+    if (window.NoteBlocks && window.NoteBlocks.refreshFormulas) window.NoteBlocks.refreshFormulas(editor)
     if (!tip.hidden && tipChip) showTip(tipChip)
   })
   draw(editor)

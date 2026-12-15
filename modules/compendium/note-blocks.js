@@ -56,6 +56,7 @@
     ['choice', 'Choice'],
     ['number', 'Number'],
     ['checkbox', 'Checkbox'],
+    ['function', 'Function'],
   ]
   const LAYOUTS = [
     ['card', 'Cards', 'Cards (a box per record)'],
@@ -94,7 +95,7 @@
   }
 
   // ─── Library ────────────────────────────────────────────────────────
-  const field = (id, label, type, extra = {}) => ({ id, label, type, options: [], header: false, now: false, carry: false, sort: false, inline: false, wrap: 'words', ...extra })
+  const field = (id, label, type, extra = {}) => ({ id, label, type, options: [], header: false, now: false, carry: false, sort: false, inline: false, wrap: 'words', formula: '', ...extra })
   const STARTER_TYPES = [
     {
       id: 'bt-system',
@@ -184,12 +185,71 @@
       return value
     }
   }
-  const plainCache = cache(5000)
-  const cleanCache = cache(5000)
+  const plainCache = cache(100000)
+  const cleanCache = cache(100000)
   const plainOf = (html) => plainCache(html, (h) => api.htmlText(h).trim())
-  const textOf = (record, f) => record.v[f.id] || (record.h && record.h[f.id] ? plainOf(record.h[f.id]) : '')
-  const hasValue = (record, f) => Boolean(record.v[f.id] || (record.h && record.h[f.id]))
+  // A Function field's value is its result, worked out by withResults.
+  const resultOf = (record, f) => (record._fx && record._fx[f.id]) || { text: '', error: false }
+  const textOf = (record, f) =>
+    f.type === 'function' ? resultOf(record, f).text : record.v[f.id] || (record.h && record.h[f.id] ? plainOf(record.h[f.id]) : '')
+  const hasValue = (record, f) => (f.type === 'function' ? Boolean(resultOf(record, f).text) : Boolean(record.v[f.id] || (record.h && record.h[f.id])))
+  const hasFx = (schema) => schema.fields.some((f) => f.type === 'function')
+  // As textOf, but a Rich text field's variables (note-vars.js) as their
+  // values, as they show (for Export CSV).
+  function valueTextOf(record, f) {
+    const html = f.type !== 'function' && !record.v[f.id] && record.h && record.h[f.id]
+    if (!html || !html.includes('data-var-id') || !window.NoteVars) return textOf(record, f)
+    const box = document.createElement('template')
+    box.innerHTML = api.sanitizeField(html)
+    window.NoteVars.draw(box.content)
+    return box.content.textContent.trim()
+  }
+
+  // Works out the Function fields (note-formulas.js): the section is a sheet
+  // whose rows are its records in their own order (row 2 first). Results
+  // go on the records, out of sight of JSON (never saved).
+  function withResults(schema, records) {
+    if (!window.NoteFormulas || !hasFx(schema)) return records
+    const rows = ordered(records, schema)
+    const results = window.NoteFormulas.compute(schema.fields, rows)
+    rows.forEach((r, i) => {
+      Object.defineProperty(r, '_fx', { value: results[i], configurable: true, writable: true })
+      Object.defineProperty(r, '_row', { value: i + 2, configurable: true, writable: true })
+    })
+    return records
+  }
   const rich = (f) => f.type === 'long'
+
+  // When fields or records move or are deleted, formulas go on meaning the
+  // same cells, as in Calc (note-formulas.js follow). Changes the records' own
+  // formulas and, with `columns`, the Function fields' in schema. before:
+  // the ids of the records in their old order, if not worked out from `old`.
+  // Returns whether anything changed.
+  function followMoves(oldSchema, old, schema, records, { columns = false, before } = {}) {
+    if (!window.NoteFormulas || !hasFx(schema)) return false
+    const places = (from, to) => {
+      const at = new Map(to.map((id, i) => [id, i]))
+      const list = from.map((id) => (at.has(id) ? at.get(id) : -1))
+      return list.every((n, i) => n === i) ? null : list
+    }
+    const cols = places(oldSchema.fields.map((f) => f.id), schema.fields.map((f) => f.id))
+    const ids = (list, by) => ordered(list, by).map((r) => r.id)
+    const rows = places(before || ids(old, oldSchema), ids(records, schema))
+    if (!cols && !rows) return false
+    let changed = false
+    const fx = schema.fields.filter((f) => f.type === 'function')
+    const set = (holder, key, filled) => {
+      const was = holder[key]
+      if (typeof was !== 'string' || (!filled && !was.trim().startsWith('='))) return
+      const now = window.NoteFormulas.follow(was, { cols, rows, filled })
+      if (now === was) return
+      holder[key] = now
+      changed = true
+    }
+    records.forEach((r) => r.v && fx.forEach((f) => set(r.v, f.id, false)))
+    if (columns) fx.forEach((f) => set(f, 'formula', true))
+    return changed
+  }
 
   // Fields grouped into rows: a "Beside" field joins the row of the one before.
   function rowsOf(fields) {
@@ -201,15 +261,20 @@
     return rows
   }
 
+  // Two numbers as text. Ones that differ only past their first 15 digits are
+  // told apart by note-formulas.js.
+  const byNumber = (a, b) =>
+    (Number.parseFloat(a) || 0) - (Number.parseFloat(b) || 0) || (a !== b && window.NoteFormulas ? window.NoteFormulas.compareNumbers(a, b) : 0)
+
   // Records in the order shown: by the sort field if the template has one.
   function ordered(records, schema) {
-    const sortField = schema.fields.find((f) => f.sort)
+    const sortField = schema.fields.find((f) => f.sort && f.type !== 'function')
     if (!sortField) return records
     const keys = new Map(records.map((r) => [r, textOf(r, sortField)]))
     const key = (r) => keys.get(r)
     const compare =
       sortField.type === 'number'
-        ? (a, b) => (Number.parseFloat(key(a)) || 0) - (Number.parseFloat(key(b)) || 0)
+        ? (a, b) => byNumber(key(a), key(b))
         : (a, b) => key(a).localeCompare(key(b), undefined, { numeric: true })
     // Records without a value go last; the rest keep their order when equal.
     return [...records].sort((a, b) => (!key(a) - !key(b)) || compare(a, b))
@@ -221,12 +286,15 @@
     box.innerHTML = cleanCache(html, (h) => api.sanitizeField(h))
     api.cardsIn(box).forEach(api.drawCard)
     api.termLinksIn(box).forEach(api.drawTermLink)
+    // Variables (note-vars.js) show their values.
+    if (window.NoteVars) window.NoteVars.draw(box)
     return box
   }
 
   // A value as it is shown in sealed notes and Sealed Notes: plain values as
   // text (never as HTML), rich text cleaned.
   function valueNode(f, record, inTable) {
+    if (f.type === 'function') return fxNode(f, record)
     if (rich(f)) return richNode(`nb-rich-view nb-wrap-${wrapOf(record, f)}`, htmlOf(record, f))
     const value = textOf(record, f)
     if (f.type === 'checkbox') return document.createTextNode(value ? (inTable ? '✓' : 'Yes') : '')
@@ -252,8 +320,24 @@
     area.style.height = `${area.scrollHeight + area.offsetHeight - area.clientHeight}px`
   }
 
+  // A Function field's result: worked out, never typed in.
+  function fxNode(f, record) {
+    const result = resultOf(record, f)
+    const own = String((record.v && record.v[f.id]) || '').trim()
+    const node = el('span', `nb-fx${result.error ? ' nb-fx-error' : ''}${own ? ' nb-fx-own' : ''}`, result.text)
+    node.dataset.fx = f.id
+    node.title = own
+      ? `This record’s own entry: ${own} (clear its cell to follow the column’s formula again)`
+      : f.formula
+        ? fxDefault(f, record)
+        : 'No formula yet: click the cell to type one, or set the column’s with ▾ → Edit Column'
+    return node
+  }
+  // The column's formula as it reads on this record's row.
+  const fxDefault = (f, record) => (window.NoteFormulas && f.formula ? window.NoteFormulas.shift(f.formula, (record._row || 2) - 2) : '')
+
   function control(f, record) {
-    const value = textOf(record, f)
+    const value = f.type === 'function' ? String((record.v && record.v[f.id]) || '') || fxDefault(f, record) : textOf(record, f)
     let box
     if (rich(f)) {
       // A small editor of its own: the note's toolbar, paste, links and
@@ -283,6 +367,16 @@
       box.type = f.type === 'datetime' ? 'datetime-local' : 'number'
       if (f.type === 'number') box.step = 'any'
       box.value = value
+    } else if (f.type === 'function') {
+      // As in Calc: while the cell is open it shows its formula (the
+      // column's, as it reads on this row, or the record's own) or value;
+      // the result shows again once the cell is left.
+      box = document.createElement('textarea')
+      box.rows = 1
+      box.value = value
+      box.classList.add('nb-area', 'nb-single', 'nb-wrap-anywhere', 'nb-fx-input')
+      box.dataset.fxDefault = fxDefault(f, record)
+      box.placeholder = box.dataset.fxDefault || '=B2*C2'
     } else {
       // Short text: one paragraph (Enter does nothing) that wraps and grows.
       box = document.createElement('textarea')
@@ -319,7 +413,7 @@
           cell.append(label)
         } else {
           const label = el('label', 'nb-label', fieldLabel(f))
-          label.htmlFor = controlIn(input).id
+          label.htmlFor = (controlIn(input) || input).id
           cell.append(label, input)
         }
         line.append(cell)
@@ -401,8 +495,144 @@
   // (not saved), and the table row being edited.
   const views = new WeakMap()
   const viewOf = (section) => {
-    if (!views.has(section)) views.set(section, { query: '', sort: null, live: null, design: false })
+    if (!views.has(section)) views.set(section, { query: '', lang: savedLang(), good: '', error: '', help: false, sort: null, live: null, design: false, filters: {} })
     return views.get(section)
+  }
+
+  // ─── Searching records ──────────────────────────────────────────────
+  // Simple (every word typed is somewhere in the record), or the query
+  // languages KQL and Lucene (note-query.js). The last one picked is what
+  // sections start with.
+  const LANG_KEY = 'spellbook_template_search_v1'
+  const LANGS = [
+    ['simple', 'Simple'],
+    ['kql', 'KQL'],
+    ['lucene', 'Lucene'],
+  ]
+  function savedLang() {
+    const lang = localStorage.getItem(LANG_KEY)
+    return LANGS.some(([id]) => id === lang) ? lang : 'simple'
+  }
+  // Clear Settings (js/settings.js).
+  document.addEventListener('spellbook:settings-reset', () => {
+    localStorage.removeItem(LANG_KEY)
+    api.blockSectionsIn(api.editor).forEach((section) => (viewOf(section).lang = 'simple'))
+    drawAll()
+  })
+  // A test for one record, or null for no search. While a query can't be read
+  // (it's still being typed, say) the last one that could be stays in use,
+  // and view.error says what is wrong.
+  function searchOf(view, schema) {
+    const query = view.query.trim()
+    view.error = ''
+    if (!query) {
+      view.good = ''
+      return null
+    }
+    if (view.lang === 'simple' || !window.NoteQuery) {
+      const terms = query.toLowerCase().split(/\s+/)
+      return (record) => {
+        const text = schema.fields.map((f) => textOf(record, f)).join(' ').toLowerCase()
+        return terms.every((term) => text.includes(term))
+      }
+    }
+    const fields = schema.fields.map((f) => ({ name: fieldLabel(f), type: f.type, value: (record) => textOf(record, f) }))
+    try {
+      const test = window.NoteQuery.parse(query, view.lang, fields)
+      view.good = query
+      return test
+    } catch (e) {
+      view.error = e.message
+    }
+    try {
+      return view.good ? window.NoteQuery.parse(view.good, view.lang, fields) : null
+    } catch {
+      return null
+    }
+  }
+  // What can be typed, with this section's own field names.
+  function searchHelp(view, schema) {
+    const nameOf = (f) => {
+      const name = fieldLabel(f).trim().replace(/\s+/g, '_')
+      return /^[\p{L}\p{N}_-]+$/u.test(name) ? name : `"${fieldLabel(f).trim()}"`
+    }
+    const textField = schema.fields.find((f) => f.type === 'text' || f.type === 'long' || f.type === 'choice') || schema.fields[0]
+    const numberField = schema.fields.find((f) => f.type === 'number')
+    const dateField = schema.fields.find((f) => f.type === 'datetime')
+    const a = textField ? nameOf(textField) : 'field'
+    const n = numberField ? nameOf(numberField) : 'port'
+    const rows =
+      view.lang === 'kql'
+        ? [
+            ['web mail', 'either word, in any field'],
+            ['"web server"', 'the words in a row'],
+            [`${a}: web*`, 'in one field; * is any characters'],
+            [`${a}: (web or mail)`, 'either value'],
+            [`web and not ${a}: mail`, 'and, or, not, and brackets'],
+            [`${n} >= 400`, 'also > < <='],
+            ...(dateField ? [[`${nameOf(dateField)} > now-7d`, 'in the last 7 days, or use a date: 2026-12-01']] : []),
+            [`${a}: *`, 'has any value'],
+            ['10.0.0.0/24', 'an IP address in that range'],
+          ]
+        : [
+            ['web mail', 'either word, in any field'],
+            ['"web server"', 'the words in a row ("web server"~3: near each other)'],
+            [`${a}:web*`, 'in one field; * is any characters, ? is one'],
+            [`${a}:/web[0-9]+/`, 'a regular expression for a whole word or value'],
+            ['sever~', 'fuzzy: words spelled like it (~1: one letter off)'],
+            ['web AND NOT mail', 'AND, OR, NOT and brackets; also +web -mail'],
+            [`${n}:[80 TO 443]`, `a range; also ${n}:>400`],
+            ...(dateField ? [[`${nameOf(dateField)}:>now-7d`, 'in the last 7 days, or use a date: 2026-12-01']] : []),
+            [`_exists_:${a}`, 'has any value'],
+            ['10.0.0.0/24', 'an IP address in that range'],
+          ]
+    const list = el('dl', 'nb-query-help')
+    rows.forEach(([query, what]) => {
+      const term = el('dt')
+      term.append(el('code', '', query))
+      list.append(term, el('dd', '', what))
+    })
+    return list
+  }
+  // The box, the choice of language and its ? button.
+  function searchBar(view, schema) {
+    const box = el('span', 'nb-search')
+    const filter = el('input', 'nb-filter')
+    filter.type = 'search'
+    filter.autocomplete = 'off'
+    filter.spellcheck = false
+    filter.value = view.query
+    filter.setAttribute('aria-label', `Filter the ${schema.name} records`)
+    const lang = el('select', 'nb-lang')
+    lang.title = 'How to search: Simple finds every word you type; KQL and Lucene are query languages with fields, wildcards and more'
+    lang.setAttribute('aria-label', 'Search language')
+    LANGS.forEach(([id, name]) => {
+      const option = el('option', '', name)
+      option.value = id
+      lang.append(option)
+    })
+    lang.value = view.lang
+    const help = button('nb-query-toggle', '?', 'What you can type')
+    box.append(filter, lang, help)
+    return box
+  }
+  // The parts of it that follow the language and the query.
+  function showSearch(section, schema) {
+    const view = viewOf(section)
+    const filter = section.querySelector('.nb-filter')
+    if (!filter) return
+    const simple = view.lang === 'simple'
+    filter.placeholder = simple ? 'Filter records…' : `${view.lang === 'kql' ? 'KQL' : 'Lucene'} query…`
+    filter.classList.toggle('nb-query-bad', Boolean(view.error))
+    const help = section.querySelector('.nb-query-toggle')
+    help.hidden = simple
+    help.setAttribute('aria-expanded', String(view.help && !simple))
+    const old = section.querySelector(':scope > .nb-query-help')
+    if (old) old.remove()
+    const note = section.querySelector(':scope > .nb-query-error')
+    note.hidden = !view.error
+    note.textContent = view.error
+    if (view.help && !simple) note.after(searchHelp(view, schema))
   }
 
   // Records in the order shown and matching the filter.
@@ -411,21 +641,27 @@
     const sortField = view.sort && schema.fields.find((f) => f.id === view.sort.id)
     if (view.sort && !sortField) view.sort = null
     let list = sortField ? sortedBy(records, sortField, view.sort.dir) : ordered(records, schema)
-    const terms = view.query.toLowerCase().split(/\s+/).filter(Boolean)
-    if (terms.length) {
-      list = list.filter((record) => {
-        const text = schema.fields.map((f) => textOf(record, f)).join(' ').toLowerCase()
-        return terms.every((term) => text.includes(term))
-      })
+    // The headings' value filters (▾): a record shows if each filtered
+    // column's value is one of the ticked ones.
+    const filtered = Object.entries(view.filters).filter(([id]) => schema.fields.some((f) => f.id === id))
+    if (filtered.length) {
+      list = list.filter((record) => filtered.every(([id, allowed]) => allowed.has(filterKey(record, schema.fields.find((f) => f.id === id)))))
     }
-    return list
+    const matches = searchOf(view, schema)
+    const found = matches ? list.filter(matches) : list
+    // Half of a query often matches nothing: everything shows meanwhile.
+    return view.error && !found.length ? list : found
   }
+  // A value as the ▾ filter lists it.
+  const filterKey = (record, f) => (f.type === 'datetime' ? textOf(record, f).replace('T', ' ') : textOf(record, f))
+  const filtersOn = (view) => Object.keys(view.filters).length > 0
   function sortedBy(records, f, dir) {
     const keys = new Map(records.map((r) => [r, textOf(r, f)]))
     const key = (r) => keys.get(r)
+    const numeric = f.type === 'number' || (f.type === 'function' && records.every((r) => !key(r) || /^-?[\d.]+(e[-+]?\d+)?$/i.test(key(r))))
     const compare =
-      f.type === 'number'
-        ? (a, b) => (Number.parseFloat(key(a)) || 0) - (Number.parseFloat(key(b)) || 0)
+      numeric
+        ? (a, b) => byNumber(key(a), key(b))
         : (a, b) => key(a).localeCompare(key(b), undefined, { numeric: true, sensitivity: 'base' })
     // Empty values last either way.
     return [...records].sort((a, b) => (!key(a) - !key(b)) || compare(a, b) * dir)
@@ -433,20 +669,31 @@
 
   // The heading row: click a heading to sort by it (again to reverse; a third
   // time goes back to the template's order).
-  function tableHead(section, schema, withActions) {
+  function tableHead(section, schema, withActions, bare) {
     const view = viewOf(section)
     const headRow = el('tr')
-    schema.fields.forEach((f) => {
+    // With a Function field the columns show their letters and the rows
+    // their numbers, as in a spreadsheet (row 1 is the headings).
+    const sheet = hasFx(schema)
+    if (sheet) headRow.append(el('th', 'nb-label nb-rownum-col', '1'))
+    schema.fields.forEach((f, i) => {
       const sorted = view.sort && view.sort.id === f.id
-      const th = el('th', `nb-label nb-col-${f.type} nb-sortable${sorted ? ' nb-sorted' : ''}`)
+      const filtered = Boolean(view.filters[f.id])
+      const th = el('th', `nb-label nb-col-${f.type} nb-sortable${sorted ? ' nb-sorted' : ''}${filtered ? ' nb-filtered' : ''}`)
       th.dataset.sortField = f.id
-      th.title = 'Sort by this column (click again to reverse, a third time for the usual order)'
+      th.title = 'Sort by this column (click again to reverse, a third time for the usual order); ▾ for sorting, filtering and the column’s settings'
       const label = fieldLabel(f) + (sorted ? (view.sort.dir === 1 ? ' ▲' : ' ▼') : '')
-      th.append(sizer(longestWord(label, 14)), document.createTextNode(label))
+      if (sheet) th.append(el('span', 'nb-col-letter', window.NoteFormulas.column(i)))
+      if (!bare) th.append(sizer(longestWord(label, 14)))
+      th.append(document.createTextNode(label))
+      const menuButton = button(`nb-col-menu${filtered ? ' nb-col-menu-on' : ''}`, filtered ? '⧩' : '▾', `Sort or filter by ${fieldLabel(f)}${withActions ? ', or change the column' : ''}`)
+      menuButton.dataset.colMenu = f.id
+      if (withActions) menuButton.dataset.designField = f.id
+      th.append(menuButton)
       if (withActions) {
-        const menuButton = button('nb-col-menu', '▾', `Change the ${fieldLabel(f)} column: name, type and options`)
-        menuButton.dataset.designField = f.id
-        th.append(menuButton)
+        const edge = el('span', 'nb-col-resize')
+        edge.title = 'Drag to change the column’s width (double-click to fit its contents)'
+        th.append(edge)
       }
       headRow.append(th)
     })
@@ -461,18 +708,33 @@
   }
 
   // A record's row: values as text, or (the live row) the boxes you type in.
-  function tableRow(schema, record, index, total, movable, live) {
+  // bare: the table has set column widths, so no sizers are needed.
+  function tableRow(schema, record, index, total, movable, live, bare) {
     const tr = el('tr', live ? 'nb-record nb-live' : 'nb-record nb-view-row')
     tr.dataset.id = record.id
     tr.dataset.index = String(index)
+    if (hasFx(schema)) tr.append(el('td', 'nb-rownum', record._row ? String(record._row) : ''))
     schema.fields.forEach((f) => {
       const td = el('td', `nb-col-${f.type}`)
       td.dataset.field = f.id
-      if (live) td.append(sizer(minWord(f, record)), control(f, record))
+      if (live) {
+        if (!bare) td.append(sizer(minWord(f, record)))
+        td.append(control(f, record))
+        if (total !== null) {
+          const handle = el('span', 'nb-fill-handle')
+          handle.title =
+            f.type === 'function'
+              ? 'Drag down (or up) to fill this formula into other records, its row numbers counting along; double-click to fill to the last record'
+              : 'Drag down (or up) to copy this value into other records; double-click to copy it to the last record'
+          td.append(handle)
+        }
+      }
       else if (hasValue(record, f)) {
-        const plain = f.type === 'choice' || f.type === 'number' || f.type === 'datetime'
-        const word = plain ? longestWord(textOf(record, f).replace('T', ' '), 16) : minWord(f, record)
-        td.append(sizer(word), valueNode(f, record, true))
+        if (!bare) {
+          const plain = f.type === 'choice' || f.type === 'number' || f.type === 'datetime'
+          td.append(sizer(plain ? longestWord(textOf(record, f).replace('T', ' '), 16) : minWord(f, record)))
+        }
+        td.append(valueNode(f, record, true))
       }
       tr.append(td)
     })
@@ -489,14 +751,524 @@
   // Tab into, or just added) becomes boxes to type in, so a long log draws fast.
   function editTable(section, schema, shown, movable) {
     const live = viewOf(section).live
+    const fixed = isFixed(section, schema, shown)
     const wrap = el('div', 'nb-table-wrap')
-    const table = el('table', 'nb-table nb-edit-table')
+    const table = el('table', `nb-table nb-edit-table${fixed ? ' nb-fixed' : ''}`)
     const tbody = el('tbody')
-    shown.forEach((record, index) => tbody.append(tableRow(schema, record, index, shown.length, movable, record.id === live)))
-    table.append(tableHead(section, schema, true), tbody)
+    // (A long table's rows are drawn by drawRows, once it is on the page.)
+    if (shown.length > LONG_TABLE) wrap.classList.add('nb-windowed')
+    else shown.forEach((record, index) => tbody.append(tableRow(schema, record, index, shown.length, movable, record.id === live, fixed)))
+    table.append(tableHead(section, schema, true, fixed), tbody)
     wrap.append(table)
     return wrap
   }
+
+  // ─── Column widths and section height ───────────────────────────────
+  // A table sizes its columns to their contents (with sizers) until a
+  // column's edge is dragged; then every column has a set width, kept with
+  // the section in data-block-view (not in its template). Long tables always
+  // have set widths, worked out once from the records, because sizing
+  // thousands of rows to their contents is slow. The section's corner
+  // sets how tall its records can get before they scroll.
+  const LONG_TABLE = 200
+  const MIN_COLUMN = 40
+  const MAX_COLUMN = 2000
+  const savedView = (section) => {
+    const view = parse(section.dataset.blockView) || {}
+    return { w: view.w || {}, h: view.h || 0 }
+  }
+  function saveView(section, change) {
+    const view = savedView(section)
+    change(view)
+    const out = { ...(Object.keys(view.w).length ? { w: view.w } : {}), ...(view.h ? { h: view.h } : {}) }
+    if (Object.keys(out).length) section.dataset.blockView = JSON.stringify(out)
+    else delete section.dataset.blockView
+    api.markDirty()
+  }
+  const hasWidths = (section, schema) => {
+    const { w } = savedView(section)
+    return schema.fields.some((f) => w[f.id])
+  }
+  const isFixed = (section, schema, shown) => shown.length > LONG_TABLE || hasWidths(section, schema)
+
+  let pen = null
+  function textWidth(text, { small = false } = {}) {
+    if (!pen) pen = document.createElement('canvas').getContext('2d')
+    const root = getComputedStyle(document.documentElement)
+    const rem = parseFloat(root.fontSize) || 16
+    pen.font = `${small ? '600 ' : ''}${rem * (small ? 0.72 : 0.875)}px ${root.getPropertyValue('--sans') || 'sans-serif'}`
+    return pen.measureText(text).width * (small ? 1.04 : 1)
+  }
+  // What a column needs, in px: its longest word (min) and its longest value
+  // (max). Every plain value is looked at; of rich text, a sample.
+  function columnNeeds(f, index, records, sheet) {
+    const pad = 22
+    const label = fieldLabel(f).toUpperCase()
+    // (The heading's padding, with room for its ▾.)
+    const beside = 38 + (sheet ? textWidth(window.NoteFormulas.column(index)) + 16 : 0)
+    let min = textWidth(longestWord(label, 14), { small: true }) + beside
+    let max = textWidth(label, { small: true }) + beside
+    const step = rich(f) ? Math.max(1, Math.floor(records.length / 300)) : 1
+    let longest = ''
+    let word = ''
+    for (let i = 0; i < records.length; i += step) {
+      const value = textOf(records[i], f)
+      if (value.length > longest.length) longest = value
+      if (i % 10 === 0 || records.length < 1000) {
+        const w = longestWord(value, 40)
+        if (w.length > word.length) word = w
+      }
+    }
+    if (f.type === 'choice') longest = [...f.options, longest].reduce((a, b) => (b.length > a.length ? b : a), '')
+    const full = textWidth(longest.slice(0, 2000)) * 1.06 + pad + (f.type === 'choice' || f.type === 'number' ? 22 : 0)
+    if (f.type === 'checkbox') return { min, max, full: max }
+    if (f.type === 'datetime') return { min: Math.max(min, 130), max: Math.max(max, 190), full: Math.max(max, 190) }
+    max = Math.max(max, full)
+    const wrapping = wraps(f) && f.wrap !== 'none'
+    if (!wrapping) return { min: Math.max(min, Math.min(full, 400)), max: Math.min(max, 400), full: max }
+    if (f.wrap === 'words') min = Math.max(min, textWidth(word.slice(0, rich(f) ? 8 : 14)) + pad)
+    // (Long text in a very narrow column makes rows many lines tall.)
+    if (full > 300) min = Math.max(min, 160)
+    return { min, max: Math.max(min, Math.min(max, 420)), full: max }
+  }
+  // Remembered per section, so columns stay put while filtering and sorting.
+  function needsOf(section, schema, records) {
+    const view = viewOf(section)
+    const key = JSON.stringify([records.length, schema.fields.map((f) => [f.id, f.label, f.type, f.wrap, f.formula, f.options])])
+    if (!view.needs || view.needs.key !== key) {
+      const sheet = hasFx(schema)
+      view.needs = { key, list: schema.fields.map((f, i) => columnNeeds(f, i, records, sheet)) }
+    }
+    return view.needs.list
+  }
+  // { lead, cols, tail }: the row numbers', fields' and actions' widths.
+  function columnWidths(section, schema, records, room) {
+    const { w } = savedView(section)
+    const needs = needsOf(section, schema, records)
+    const lead = hasFx(schema) ? Math.ceil(textWidth(String(records.length + 1)) + 22) : 0
+    const tail = section._nbLocked ? 0 : schema.fields.some((f) => f.sort) ? 40 : 80
+    const sum = (list) => list.reduce((a, b) => a + b, 0)
+    let cols
+    if (schema.fields.some((f) => w[f.id])) cols = schema.fields.map((f, i) => w[f.id] || needs[i].max)
+    else {
+      const space = room - lead - tail
+      const min = sum(needs.map((n) => n.min))
+      const max = sum(needs.map((n) => n.max))
+      if (max <= space) cols = needs.map((n) => n.max + ((space - max) * n.max) / max)
+      else {
+        const share = Math.max(0, (space - min) / (max - min || 1))
+        cols = needs.map((n) => n.min + (n.max - n.min) * share)
+      }
+    }
+    return { lead, cols: cols.map(Math.floor), tail }
+  }
+  function setColumns(table, { lead, cols, tail }) {
+    const all = [...(lead ? [lead] : []), ...cols, ...(tail ? [tail] : [])]
+    let group = table.querySelector(':scope > colgroup')
+    if (!group || group.children.length !== all.length) {
+      if (group) group.remove()
+      group = el('colgroup')
+      all.forEach(() => group.append(el('col')))
+      table.prepend(group)
+    }
+    all.forEach((width, i) => (group.children[i].style.width = `${width}px`))
+    table.style.width = `${all.reduce((a, b) => a + b, 0)}px`
+    table._nbColumns = { lead, cols, tail }
+  }
+  // Sets a table's columns (again, when the note gets wider or narrower).
+  // before: the rows of the table this one replaces, whose heights still hold
+  // if the columns are as wide.
+  function layoutColumns(section, before) {
+    const table = section.querySelector('.nb-table.nb-fixed')
+    if (!table || !section._nbTable || resizing) return
+    const { schema, records } = section._nbTable
+    setColumns(table, columnWidths(section, schema, records, table.parentElement.clientWidth || 900))
+    const rows = section._nbRows
+    if (!rows) return
+    guessRows(rows)
+    const widths = (t) => JSON.stringify(t._nbColumns || 0)
+    if (before && widths(before.tbody.parentElement) === widths(table)) {
+      rows.usual = before.usual
+      rows.ids.forEach((id, i) => (rows.heights[i] = before.heights[before.at.get(id)] || 0))
+      drawRows(rows)
+    } else drawRows(rows, { reset: true })
+  }
+
+  // The box the records scroll in.
+  const scrollerOf = (section) => section.querySelector('.nb-table-wrap') || section.querySelector('.nb-body')
+  const DEFAULT_HEIGHT = 36 // rem, for tables of more than 15 records
+  function applyHeight(section) {
+    const box = scrollerOf(section)
+    if (!box || !section._nbTable) return
+    const { h } = savedView(section)
+    const tall = box.matches('.nb-table-wrap') && section._nbTable.ids.length > 15
+    box.classList.toggle('nb-scroll', Boolean(h) || tall)
+    box.style.maxHeight = h ? `${h}px` : tall ? `${DEFAULT_HEIGHT}rem` : ''
+    if (section._nbRows) drawRows(section._nbRows)
+  }
+  // The height of the records box, set with the section's corner
+  // (note-elements.js).
+  const height = {
+    get: (section) => (scrollerOf(section) || section).getBoundingClientRect().height,
+    // As tall as dragged, up to all of the records; done: kept in the note.
+    set(section, px, done) {
+      const box = scrollerOf(section)
+      if (!box || !section._nbTable || !section._nbTable.ids.length) return
+      const all = box.scrollHeight + box.offsetHeight - box.clientHeight
+      const to = Math.round(Math.min(4000, all, Math.max(Math.min(100, all), px)))
+      box.classList.add('nb-scroll')
+      box.style.maxHeight = `${to}px`
+      if (section._nbRows) drawRows(section._nbRows)
+      if (!done) return
+      // Everything showing anyway: no height needs keeping, and new records
+      // make the section taller as usual.
+      const tall = box.matches('.nb-table-wrap') && section._nbTable.ids.length > 15
+      const h = !tall && to >= all ? 0 : Math.max(60, to)
+      if (h !== savedView(section).h) saveView(section, (view) => (view.h = h))
+      applyHeight(section)
+    },
+    clear(section) {
+      if (savedView(section).h) saveView(section, (view) => (view.h = 0))
+      applyHeight(section)
+    },
+  }
+
+  // ─── Long tables ────────────────────────────────────────────────────
+  // A table of more than LONG_TABLE records only has the rows near the part
+  // in view on the page (and the row being edited); empty rows as tall as
+  // the rest stand in for them, so the scroll bar is right. A row's height
+  // is known once it has been drawn; until then it is worked out from how
+  // many lines its longest value should take.
+  // Anything about all the records uses the records, never the page's rows.
+  //   section._nbRows = { section, schema, ids, at: id → index, byId, box,
+  //     tbody, heights, extra, usual, drawn: index → row, movable, locked, nodeId }
+  function openRows(section, { schema, shown, movable, locked, nodeId }) {
+    const box = section.querySelector('.nb-windowed')
+    if (!box) return null
+    const ids = shown.map((r) => r.id)
+    // As tall as the whole table, so the box never gets shorter while rows
+    // are swapped: the browser would move the scroll position to fit.
+    const full = el('div', 'nb-full')
+    box.append(full)
+    const rows = {
+      full,
+      section,
+      schema,
+      ids,
+      at: new Map(ids.map((id, i) => [id, i])),
+      byId: new Map(shown.map((r) => [r.id, r])),
+      box,
+      tbody: box.querySelector('tbody'),
+      heights: new Float64Array(ids.length),
+      extra: new Float64Array(ids.length),
+      usual: 0,
+      drawn: new Map(),
+      movable,
+      locked,
+      nodeId,
+    }
+    box.addEventListener(
+      'scroll',
+      () => {
+        if (section._nbRows !== rows) return
+        drawRows(rows, { scrolling: true })
+        settleSoon(rows)
+      },
+      { passive: true },
+    )
+    // Holding the scroll bar (a press on the box itself, not in a row).
+    box.addEventListener('pointerdown', (e) => {
+      if (e.target === box) heldRows = rows
+    })
+    return rows
+  }
+  // While the table is being scrolled, its scroll position and full height
+  // are left alone: changing either under a held scroll bar makes the bar run
+  // away. Once scrolling has stopped, and the bar is let go, the heights are
+  // put right, with the rows in view staying where they are.
+  let heldRows = null
+  function settleSoon(rows) {
+    clearTimeout(rows.timer)
+    rows.timer = setTimeout(() => {
+      if (heldRows !== rows && rows.section._nbRows === rows && rows.box.isConnected) drawRows(rows)
+    }, 200)
+  }
+  const letGo = (e) => {
+    if (!heldRows || e.buttons) return
+    const rows = heldRows
+    heldRows = null
+    settleSoon(rows)
+  }
+  ;['pointerup', 'pointercancel', 'pointermove', 'mouseup'].forEach((type) => window.addEventListener(type, letGo, true))
+  function makeRow(rows, index) {
+    const { schema, ids, locked, movable, section, nodeId } = rows
+    const live = !locked && viewOf(section).live === ids[index]
+    const tr = tableRow(schema, rows.byId.get(ids[index]), index, locked ? null : ids.length, movable, live, true)
+    if (locked) tr.querySelectorAll('.note-command [data-var]').forEach((c) => (c.disabled = true))
+    if (nodeId && window.NoteVars) window.NoteVars.draw(tr, nodeId)
+    return tr
+  }
+  function measureRows(rows) {
+    let least = Infinity
+    rows.drawn.forEach((tr, index) => {
+      const height = tr.getBoundingClientRect().height
+      if (!height) return
+      rows.heights[index] = height
+      least = Math.min(least, height - rows.extra[index])
+    })
+    if (!rows.usual && least < Infinity) rows.usual = Math.max(20, least)
+  }
+  // How much taller than one line each row should be, by its text and the
+  // columns' widths.
+  function guessRows(rows) {
+    const { cols } = rows.tbody.parentElement._nbColumns
+    const letter = textWidth('the average width of letters') / 28
+    const line = (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) * 0.875 * 1.4
+    const fits = cols.map((width) => Math.max(1, (width - 18) / (letter * 1.06)))
+    const fields = rows.schema.fields.map((f, i) => [f, fits[i]]).filter(([f]) => wraps(f) && f.wrap !== 'none')
+    rows.ids.forEach((id, index) => {
+      const record = rows.byId.get(id)
+      let lines = 1
+      fields.forEach(([f, fit]) => {
+        const length = (record.v[f.id] || (record.h && record.h[f.id]) || '').length
+        if (length > fit) lines = Math.max(lines, Math.ceil(length / fit))
+      })
+      rows.extra[index] = (lines - 1) * line
+    })
+  }
+  const heightAt = (rows, index) => rows.heights[index] || (rows.usual || 28) + rows.extra[index]
+  function spaceOf(rows, from, to) {
+    let sum = 0
+    for (let i = from; i < to; i++) sum += heightAt(rows, i)
+    return sum
+  }
+  // reset: forget the heights (the columns' widths changed). scrolling: the
+  // scroll position and full height stay as they are (see settleSoon).
+  // anchor: keep this row ({ id, into }, from topRow) at the top of the view.
+  function drawRows(rows, { reset = false, scrolling = false, anchor = null } = {}) {
+    if (rows.busy) return
+    rows.busy = true
+    const { box, tbody, ids, drawn, section } = rows
+    const total = ids.length
+    if (!reset) measureRows(rows)
+    const headCell = tbody.parentElement.tHead.rows[0].cells[0]
+    const headHeight = tbody.parentElement.tHead.offsetHeight
+    const scroll = box.scrollTop
+    const viewHeight = Math.max(100, (box.clientHeight || 576) - headHeight)
+    // The first row in view, and how far into it the view starts: from the
+    // rows on the page if they reach it, else from the heights.
+    const edge = headCell.getBoundingClientRect().bottom
+    let first = -1
+    let into = 0
+    if (rows.range && rows.space) {
+      for (let i = rows.range[0]; i < rows.range[1]; i++) {
+        const r = drawn.get(i).getBoundingClientRect()
+        if (r.height && r.top <= edge + 1 && r.bottom > edge + 1) {
+          first = i
+          into = edge - r.top
+          break
+        }
+      }
+    }
+    if (anchor && rows.at.has(anchor.id)) {
+      first = rows.at.get(anchor.id)
+      into = anchor.into
+    }
+    // The scroll bar is at an end but the rows there aren't drawn yet: a held
+    // bar goes to them; otherwise the heights are put right, which makes room
+    // to scroll on.
+    const held = heldRows === rows
+    const ends = scrolling && rows.range && ((scroll <= 0 && rows.range[0] > 0) || (scroll + box.clientHeight >= box.scrollHeight - 1 && rows.range[1] < total))
+    if (ends && !held) scrolling = false
+    let jumped = first < 0 || (ends && held)
+    const jump = () => {
+      const all = spaceOf(rows, 0, total)
+      const at = rows.space ? (scroll * all) / rows.space : scroll
+      let top = 0
+      first = 0
+      while (first < total - 1 && top + heightAt(rows, first) <= at) top += heightAt(rows, first++)
+      into = Math.max(0, Math.min(at - top, heightAt(rows, first)))
+    }
+    if (jumped) jump()
+    if (reset) {
+      rows.heights.fill(0)
+      rows.usual = 0
+      measureRows(rows)
+    }
+    const lastFrom = () => {
+      let end = first
+      for (let y = -into; end < total && y < viewHeight; end++) y += heightAt(rows, end)
+      return end
+    }
+    let last = lastFrom()
+    // Rows are drawn a screen ahead each way, and again only when the view
+    // gets within a third of that of an edge.
+    let ahead = Math.max(12, last - first)
+    const near = Math.ceil(ahead / 3)
+    const done = !reset && !ends && rows.range && rows.range[0] <= Math.max(0, first - near) && rows.range[1] >= Math.min(total, last + near)
+    if (done && scrolling) {
+      rows.busy = false
+      return
+    }
+    if (scrolling && held && !jumped) {
+      // A held bar shows its share of the table: halfway down, halfway through.
+      jumped = true
+      jump()
+      last = lastFrom()
+      ahead = Math.max(12, last - first)
+    }
+    if (!done) {
+      const from = Math.max(0, first - ahead)
+      const to = Math.min(total, last + ahead)
+      rows.range = [from, to]
+      const want = new Set()
+      for (let i = from; i < to; i++) want.add(i)
+      const live = rows.at.get(viewOf(section).live)
+      if (live !== undefined) want.add(live)
+      drawn.forEach((tr, index) => {
+        if (want.has(index)) return
+        tr.remove()
+        drawn.delete(index)
+      })
+      tbody.querySelectorAll(':scope > .nb-gap').forEach((tr) => tr.remove())
+      const gap = (a, b, before) => {
+        const tr = el('tr', 'nb-gap')
+        const td = el('td')
+        td.colSpan = 1000
+        tr.append(td)
+        tr._nbGap = [a, b]
+        tbody.insertBefore(tr, before)
+      }
+      // Rows already there are never moved: that would take the focus from
+      // the one being typed in.
+      let before = tbody.firstElementChild
+      let next = 0
+      ;[...want].sort((a, b) => a - b).forEach((index) => {
+        if (index > next) gap(next, index, before)
+        const known = drawn.get(index)
+        if (known) before = known.nextElementSibling
+        else {
+          const tr = makeRow(rows, index)
+          tbody.insertBefore(tr, before)
+          drawn.set(index, tr)
+        }
+        next = index + 1
+      })
+      if (next < total) gap(next, total, null)
+      tbody.querySelectorAll('textarea.nb-area').forEach(grow)
+      measureRows(rows)
+      markFill()
+    }
+    const [from, to] = rows.range
+    const gaps = [...tbody.querySelectorAll(':scope > .nb-gap')]
+    const setGap = (tr, height) => (tr.firstElementChild.style.height = `${Math.max(0, height)}px`)
+    if (scrolling && rows.space) {
+      // The drawn rows go where they put the first row in view at the top of
+      // the view (or, at the end, the last row at the bottom); the gaps
+      // either side take up what is left of the full height.
+      const height = spaceOf(rows, from, to)
+      const atEnd = jumped && scroll + box.clientHeight >= box.scrollHeight - 2
+      let above = atEnd ? rows.space - height : scroll - into - spaceOf(rows, from, first)
+      above = from === 0 ? 0 : Math.max(0, Math.min(above, rows.space - height))
+      const share = (list, space, kept) => {
+        // (The row being edited can be in the middle of a gap.)
+        const parts = list.reduce((sum, tr) => sum + spaceOf(rows, ...tr._nbGap), 0) || 1
+        list.forEach((tr) => setGap(tr, (Math.max(0, space - kept) * spaceOf(rows, ...tr._nbGap)) / parts))
+      }
+      const live = rows.at.get(viewOf(section).live)
+      const liveAbove = live !== undefined && live < from ? heightAt(rows, live) : 0
+      const liveBelow = live !== undefined && live >= to ? heightAt(rows, live) : 0
+      share(gaps.filter((tr) => tr._nbGap[1] <= from), above, liveAbove)
+      share(gaps.filter((tr) => tr._nbGap[0] >= to), rows.space - above - height, liveBelow)
+    } else {
+      gaps.forEach((tr) => setGap(tr, spaceOf(rows, ...tr._nbGap)))
+      rows.space = spaceOf(rows, 0, total)
+      rows.full.style.height = `${rows.space + headHeight}px`
+      const wanted = spaceOf(rows, 0, first) + Math.min(into, heightAt(rows, first))
+      if (Math.abs(box.scrollTop - wanted) > 1) box.scrollTop = wanted
+    }
+    rows.busy = false
+    if (!done) api.repaintMatches()
+  }
+  // The record at the top of a long table's view, and how far into its row the
+  // view starts: for keeping it there while the columns' widths change.
+  function topRow(section) {
+    const rows = section._nbRows
+    if (!rows || !rows.range) return null
+    drawRows(rows) // (A scroll may not have been drawn yet.)
+    const edge = headBottom(rows.box)
+    for (let i = rows.range[0]; i < rows.range[1]; i++) {
+      const r = rows.drawn.get(i).getBoundingClientRect()
+      if (r.height && r.bottom > edge + 1) return { id: rows.ids[i], into: Math.max(0, edge - r.top) }
+    }
+    return null
+  }
+  // Scrolls to a record's row, which draws it. Returns the row.
+  function reachRow(rows, id) {
+    const index = rows.at.get(id)
+    if (index === undefined) return null
+    const { box } = rows
+    // (The heights have to be right to know where the row is.)
+    drawRows(rows)
+    const top = spaceOf(rows, 0, index)
+    const view = box.clientHeight - rows.tbody.parentElement.tHead.offsetHeight
+    if (!rows.drawn.has(index) || top < box.scrollTop || top + heightAt(rows, index) > box.scrollTop + view) {
+      box.scrollTop = Math.max(0, top - view / 3)
+      drawRows(rows)
+    }
+    return rows.drawn.get(index) || null
+  }
+
+  // Searching a note (notes.js findMatches): the matches in a long table's
+  // rows, whether or not they are drawn.
+  function findRows(section, regex) {
+    const rows = section._nbRows
+    if (!rows) return []
+    const found = []
+    rows.ids.forEach((id) => {
+      const record = rows.byId.get(id)
+      rows.schema.fields.forEach((f) => {
+        regex.lastIndex = 0
+        const text = textOf(record, f)
+        for (let nth = 0; text && regex.exec(text); nth++) found.push({ section, id, field: f.id, nth, regex })
+      })
+    })
+    return found
+  }
+  // Where such a match is on the page: { range } or { field } (a box being
+  // typed in), or null while its row isn't drawn.
+  function placeMatch({ section, id, field: fieldId, nth, regex }) {
+    const rows = section._nbRows
+    const tr = rows && rows.drawn.get(rows.at.get(id))
+    const td = tr && [...tr.children].find((cell) => cell.dataset.field === fieldId)
+    if (!td) return null
+    const box = td.querySelector('[data-nb]:not(.nb-rich)')
+    if (box) return nth ? null : { field: box, range: rangeAround(box) }
+    const walker = document.createTreeWalker(td, NodeFilter.SHOW_TEXT)
+    const nodes = []
+    let text = ''
+    while (walker.nextNode()) {
+      nodes.push([walker.currentNode, text.length])
+      text += walker.currentNode.data
+    }
+    regex.lastIndex = 0
+    let match = regex.exec(text)
+    for (let i = 0; match && i < nth; i++) match = regex.exec(text)
+    if (!match) return null
+    const spot = (offset) => nodes.filter(([, start]) => start <= offset).pop()
+    const [a, aAt] = spot(match.index)
+    const [b, bAt] = spot(match.index + match[0].length - 1)
+    const range = document.createRange()
+    range.setStart(a, match.index - aAt)
+    range.setEnd(b, match.index + match[0].length - bAt)
+    return { range }
+  }
+  function rangeAround(node) {
+    const range = document.createRange()
+    range.selectNode(node)
+    return range
+  }
+  const showMatch = ({ section, id }) => section._nbRows && reachRow(section._nbRows, id)
 
   // Turns a record's row into boxes (or back into text), leaving the rest.
   function setLive(section, recordId) {
@@ -507,14 +1279,20 @@
       return
     }
     const meta = section._nbTable
+    const rows = section._nbRows
+    // (A long table's rows keep their records up to date themselves.)
+    const all = rows ? null : withResults(meta.schema, currentRecords(section))
+    const bare = table.matches('.nb-fixed')
     const swap = (id, live) => {
-      const tr = [...table.querySelectorAll('tbody > tr.nb-record')].find((row) => row.dataset.id === id)
-      const record = id && currentRecords(section).find((r) => r && r.id === id)
+      const tr = rows ? rows.drawn.get(rows.at.get(id)) : [...table.querySelectorAll('tbody > tr.nb-record')].find((row) => row.dataset.id === id)
+      const record = rows ? rows.byId.get(id) : id && all.find((r) => r && r.id === id)
       if (!tr || !record) return null
-      const row = tableRow(meta.schema, record, Number(tr.dataset.index), meta.total, meta.movable, live)
+      const row = tableRow(meta.schema, record, Number(tr.dataset.index), meta.ids.length, meta.movable, live, bare)
       tr.replaceWith(row)
+      if (rows) rows.drawn.set(rows.at.get(id), row)
       return row
     }
+    if (rows && recordId) reachRow(rows, recordId)
     if (view.live && view.live !== recordId) swap(view.live, false)
     view.live = recordId
     const row = recordId ? swap(recordId, true) : null
@@ -534,8 +1312,13 @@
     const type = typeById(section.dataset.blockType)
     const schema = type ? schemaOf(type) : api.cleanBlockSchema(saved)
     const records = api.cleanBlockRecords(parse(section.dataset.blockRecords), saved)
-    // Keep the snapshot up to date with the live template.
-    if (type) section.dataset.blockSchema = JSON.stringify(schema)
+    // Keep the snapshot up to date with the live template (and the records'
+    // own formulas, if its columns are in other places now).
+    if (type) {
+      if (saved && followMoves(api.cleanBlockSchema(saved), records, schema, records)) section.dataset.blockRecords = JSON.stringify(records)
+      section.dataset.blockSchema = JSON.stringify(schema)
+    }
+    withResults(schema, records)
     return { type, schema, records }
   }
 
@@ -546,14 +1329,19 @@
     entries.forEach(({ target, contentRect }) => {
       if (widths.get(target) === contentRect.width) return
       widths.set(target, contentRect.width)
+      if (contentRect.width) layoutColumns(target)
       target.querySelectorAll('textarea.nb-area').forEach(grow)
     })
   })
 
-  function draw(section, { readOnly } = {}) {
+  // nodeId: whose variables show, for a note that isn't the open one.
+  function draw(section, { readOnly, nodeId } = {}) {
+    const old = scrollerOf(section)
+    const scroll = old && section._nbTable ? [old.scrollTop, old.scrollLeft] : null
     const locked = readOnly === undefined ? sealedNow() : readOnly
     const { type, schema, records } = readSection(section)
     const shown = ordered(records, schema)
+    section._nbOrder = shown.map((r) => r.id)
     const movable = !schema.fields.some((f) => f.sort)
     section.setAttribute('contenteditable', 'false')
     section.classList.toggle('nb-locked', locked)
@@ -563,14 +1351,10 @@
     const head = el('div', 'nb-head')
     head.append(el('span', 'nb-name', schema.name), el('span', 'nb-count', String(records.length)))
     if (!type && section.dataset.blockType) head.append(el('span', 'nb-gone', 'Template deleted: shown with its saved fields'))
-    const filter = el('input', 'nb-filter')
-    filter.type = 'search'
-    filter.placeholder = 'Filter records…'
-    filter.autocomplete = 'off'
-    filter.spellcheck = false
-    filter.value = view.query
-    filter.setAttribute('aria-label', `Filter the ${schema.name} records`)
-    head.append(filter, el('span', 'note-command-spacer'))
+    head.append(searchBar(view, schema), el('span', 'note-command-spacer'))
+    const problem = el('p', 'nb-query-error')
+    problem.setAttribute('role', 'status')
+    problem.hidden = true
     if (locked) view.design = false
     if (!locked) {
       const design = button('btn secondary sm nb-design-toggle', 'Fields')
@@ -588,25 +1372,27 @@
       head.append(button('btn sm nb-add', `+ ${addLabel(schema)}`, `${addLabel(schema)} (Ctrl+Enter in a field)`))
       head.append(button('nb-remove-section', '×', 'Remove this template section from the note'))
     }
-    section.replaceChildren(head, ...(view.design ? [designBar(section, schema, type)] : []), el('div', 'nb-body'))
+    section.replaceChildren(head, problem, ...(view.design ? [designBar(section, schema, type)] : []), el('div', 'nb-body'))
     section._nbLocked = locked
-    drawBody(section, { schema, records, movable })
-    if (!locked) resized.observe(section)
+    section._nbNode = nodeId
+    drawBody(section, { schema, records, movable, scroll })
+    resized.observe(section)
   }
 
   // The records, drawn again on their own when the filter or a sort changes.
   function drawBody(section, known) {
-    const { schema, records, movable: templateOrder } = known || (() => {
+    const { schema, records, movable: templateOrder, scroll } = known || (() => {
       const read = readSection(section)
       return { ...read, movable: !read.schema.fields.some((f) => f.sort) }
     })()
     const locked = section._nbLocked
     const view = viewOf(section)
     const shown = shownOf(section, schema, records)
+    showSearch(section, schema)
     // Moving records only makes sense in their own order, all of them shown.
-    const movable = templateOrder && !view.sort && !view.query.trim()
+    const movable = templateOrder && !view.sort && !view.query.trim() && !filtersOn(view)
     const count = section.querySelector('.nb-count')
-    if (count) count.textContent = view.query.trim() ? `${shown.length} of ${records.length}` : String(records.length)
+    if (count) count.textContent = view.query.trim() || filtersOn(view) ? `${shown.length} of ${records.length}` : String(records.length)
     const body = el('div', 'nb-body')
     if (!locked && !schema.fields.length) {
       body.append(el('p', 'nb-empty', 'No fields yet. Use Fields to add some.'))
@@ -623,8 +1409,21 @@
     } else {
       body.append(schema.layout === 'form' ? editForm(schema, shown, movable) : editCards(schema, shown, movable))
     }
-    section._nbTable = { schema, movable, total: shown.length }
+    section._nbTable = { schema, records, movable, ids: shown.map((r) => r.id) }
+    const before = section._nbRows
+    section._nbRows = null
     section.querySelector('.nb-body').replaceWith(body)
+    section._nbRows = openRows(section, { schema, shown, movable, locked, nodeId: section._nbNode })
+    layoutColumns(section, before)
+    applyHeight(section)
+    // Still where it was scrolled to after a change (a filter or sort starts
+    // at the top).
+    const box = scrollerOf(section)
+    if (scroll && box) {
+      box.scrollTop = scroll[0]
+      box.scrollLeft = scroll[1]
+      if (section._nbRows) drawRows(section._nbRows)
+    }
     if (!locked) body.querySelectorAll('textarea.nb-area').forEach(grow)
   }
 
@@ -680,11 +1479,13 @@
   }
 
   function showTable(section, schema, shown) {
+    const fixed = isFixed(section, schema, shown)
     const wrap = el('div', 'nb-table-wrap')
-    const table = el('table', 'nb-table')
+    const table = el('table', `nb-table${fixed ? ' nb-fixed' : ''}`)
     const tbody = el('tbody')
-    shown.forEach((record, index) => tbody.append(tableRow(schema, record, index, null, false, false)))
-    table.append(tableHead(section, schema, false), tbody)
+    if (shown.length > LONG_TABLE) wrap.classList.add('nb-windowed')
+    else shown.forEach((record, index) => tbody.append(tableRow(schema, record, index, null, false, false, fixed)))
+    table.append(tableHead(section, schema, false, fixed), tbody)
     wrap.append(table)
     return wrap
   }
@@ -717,14 +1518,24 @@
   }
 
   // Saves a section's records into the note and redraws it.
-  function writeRecords(section, records) {
+  // before: the ids in the order the records had, if what is saved already has
+  // the new one (typing in the field they are ordered by).
+  function writeRecords(section, records, before) {
     commitPending()
+    const schema = api.cleanBlockSchema(parse(section.dataset.blockSchema))
+    if (hasFx(schema)) {
+      // (A saved template's own formulas are every section's: they stay.)
+      const own = !typeById(section.dataset.blockType)
+      const old = before ? records : api.cleanBlockRecords(parse(section.dataset.blockRecords))
+      if (followMoves(schema, old, schema, records, { columns: own, before }) && own) section.dataset.blockSchema = JSON.stringify(schema)
+    }
     section.dataset.blockRecords = JSON.stringify(records)
     draw(section)
     api.markDirty()
   }
 
   function focusField(section, recordId, fieldId) {
+    if (section._nbRows) reachRow(section._nbRows, recordId)
     const record = [...section.querySelectorAll('.nb-record')].find((r) => r.dataset.id === recordId)
     if (!record) return
     const controls = [...record.querySelectorAll('[data-nb]')]
@@ -738,6 +1549,10 @@
   // A new record: "now" fields get the time, "carry" fields the last value.
   function addRecord(section) {
     const { schema, records } = readSection(section)
+    if (records.length >= api.BLOCK_MAX_RECORDS) {
+      tooMany('', 1, 0)
+      return
+    }
     const last = ordered(records, schema).slice(-1)[0]
     const v = {}
     const h = {}
@@ -787,14 +1602,7 @@
       })
       if (!ok) return
     }
-    const range = document.createRange()
-    range.selectNode(section)
-    const selection = getSelection()
-    selection.removeAllRanges()
-    selection.addRange(range)
-    api.editor.focus()
-    document.execCommand('delete')
-    api.afterEdit()
+    api.takeOut(section)
   }
 
   function move(section, recordId, delta) {
@@ -827,7 +1635,9 @@
       else delete record.h[id]
       delete record.v[id]
     } else {
-      const value = valueOf(box)
+      let value = valueOf(box)
+      // A Function cell that reads as the column's formula follows it.
+      if (box.dataset.fxDefault !== undefined && value.trim().replace(/\s+/g, '') === box.dataset.fxDefault.replace(/\s+/g, '')) value = ''
       if (value) record.v[id] = value
       else delete record.v[id]
       if (record.h) delete record.h[id]
@@ -840,20 +1650,71 @@
     if (box.matches('textarea')) grow(box)
     const schema = api.cleanBlockSchema(parse(section.dataset.blockSchema))
     const f = schema.fields.find((x) => x.id === box.dataset.nb)
+    if (section._nbRows) section._nbRows.byId.set(record.id, record)
     if (!f) return
     if (recordEl.matches('.nb-card') && f.header) cardTitle(recordEl, schema, record, Number(recordEl.dataset.index))
     const cell = box.closest('td')
     const size = cell && cell.querySelector('.nb-sizer')
     if (size) size.textContent = minWord(f, record)
+    if (hasFx(schema)) refreshResults(section, schema, records)
   }
 
-  // The filter box: only the records are drawn again.
-  api.editor.addEventListener('input', (e) => {
-    if (!e.target.matches || !e.target.matches('.nb-filter')) return
-    const section = e.target.closest('.note-block-section')
+  // After a value changes: every Function field's results again, in place.
+  function refreshResults(section, schema, records) {
+    withResults(schema, records)
+    const byId = new Map(records.map((r) => [r.id, r]))
+    if (section._nbRows) section._nbRows.byId = byId
+    const fx = schema.fields.filter((f) => f.type === 'function')
+    section.querySelectorAll('.nb-record').forEach((row) => {
+      const record = byId.get(row.dataset.id)
+      if (!record) return
+      fx.forEach((f) => {
+        const shown = row.querySelectorAll(`[data-fx="${CSS.escape(f.id)}"]`)
+        if (shown.length) {
+          const fresh = fxNode(f, record)
+          shown.forEach((n) => {
+            n.textContent = fresh.textContent
+            n.className = fresh.className
+            n.title = fresh.title
+          })
+          return
+        }
+        const cell = row.matches('tr') && row.querySelector(`td[data-field="${CSS.escape(f.id)}"]`)
+        if (cell && !cell.querySelector('[data-nb]')) cell.replaceChildren(fxNode(f, record))
+      })
+      if (row.matches('.nb-card')) cardTitle(row, schema, record, Number(row.dataset.index))
+    })
+  }
+
+  // The search box, its language and its help, in any section (the Archive's
+  // and locked notes' too): only the records are drawn again.
+  const searched = (e, selector) => (e.target.matches && e.target.closest(selector) ? e.target.closest('.note-block-section') : null)
+  document.addEventListener('input', (e) => {
+    const section = searched(e, '.nb-filter')
     if (!section) return
     viewOf(section).query = e.target.value
     drawBody(section)
+  })
+  document.addEventListener('change', (e) => {
+    const section = searched(e, '.nb-lang')
+    if (!section) return
+    const view = viewOf(section)
+    view.lang = e.target.value
+    view.good = ''
+    try {
+      localStorage.setItem(LANG_KEY, view.lang)
+    } catch {
+      // No room in this browser's storage: it still works in this section.
+    }
+    drawBody(section)
+    section.querySelector('.nb-filter').focus()
+  })
+  document.addEventListener('click', (e) => {
+    const section = searched(e, '.nb-query-toggle')
+    if (!section) return
+    const view = viewOf(section)
+    view.help = !view.help
+    showSearch(section, readSection(section).schema)
   })
   api.editor.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !e.target.matches || !e.target.matches('.nb-filter') || !e.target.value) return
@@ -880,6 +1741,231 @@
     true,
   )
 
+  // ─── The fill handle, as in Calc ────────────────────────────────────
+  // The square at the corner of a cell being edited. Dragging it over the
+  // cells above or below copies the cell's value into those records. In a
+  // Function field each gets the cell's formula, its relative row numbers
+  // moved by how far that record is (=B3*C3 on row 4 is =B4*C4; $ rows
+  // stay put); a plain value is copied as it is. Double-click fills down to
+  // the last record shown. A record whose formula would be the column's own
+  // simply follows the column.
+  // filling: { section, field, from, to } (from, to: places in the table).
+  let filling = null
+  function fillRange() {
+    const { from, to } = filling
+    return to >= from ? [from + 1, to + 1] : [to, from]
+  }
+  // Marks the cells the fill covers (again after a long table draws rows).
+  function markFill() {
+    if (!filling) return
+    const [a, b] = fillRange()
+    filling.section.querySelectorAll('tr.nb-record').forEach((tr) => {
+      const index = Number(tr.dataset.index)
+      const td = tr.querySelector(`td[data-field="${CSS.escape(filling.field)}"]`)
+      if (td) td.classList.toggle('nb-fill-target', index >= a && index < b)
+    })
+  }
+  function applyFill(section, fieldId, from, [a, b]) {
+    const { ids } = section._nbTable
+    const targets = ids.slice(a, b)
+    if (!targets.length) return
+    const schema = api.cleanBlockSchema(parse(section.dataset.blockSchema))
+    const f = schema.fields.find((x) => x.id === fieldId)
+    if (!f) return
+    // (With results, so each record knows its row number.)
+    const records = withResults(schema, recordsOf(section))
+    const byId = new Map(records.map((r) => [r.id, r]))
+    const source = byId.get(ids[from])
+    if (!source) return
+    const set = (record, value) => {
+      if (value) record.v[fieldId] = value
+      else delete record.v[fieldId]
+    }
+    if (f.type !== 'function') {
+      // The same value (and rich text) in each.
+      targets.forEach((id) => {
+        const record = byId.get(id)
+        if (!record) return
+        set(record, source.v[fieldId])
+        if (source.h && source.h[fieldId]) record.h = { ...(record.h || {}), [fieldId]: source.h[fieldId] }
+        else if (record.h) delete record.h[fieldId]
+      })
+    } else {
+      if (!window.NoteFormulas) return
+      const text = (source.v[fieldId] || fxDefault(f, source)).trim()
+      const squash = (s) => String(s || '').replace(/\s+/g, '')
+      targets.forEach((id) => {
+        const record = byId.get(id)
+        if (!record) return
+        const value = text.startsWith('=') ? window.NoteFormulas.shift(text, record._row - source._row) : text
+        set(record, value && f.formula && squash(value) === squash(fxDefault(f, record)) ? '' : value)
+      })
+    }
+    writeRecords(section, records)
+  }
+  api.editor.addEventListener('pointerdown', (e) => {
+    const handle = e.target.closest && e.target.closest('.nb-fill-handle')
+    const section = handle && handle.closest('.note-block-section')
+    if (!editable(section) || e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    const from = Number(handle.closest('tr.nb-live').dataset.index)
+    filling = { section, field: handle.closest('td').dataset.field, from, to: from, y: null }
+    handle.setPointerCapture(e.pointerId)
+    section.classList.add('nb-filling')
+  })
+  // Where the headings end. (Their cells stay in view; the row doesn't.)
+  const headBottom = (box) => box.querySelector('thead th').getBoundingClientRect().bottom
+  // The row at a height on the page: the nearest one drawn and in view.
+  function fillTo(y) {
+    const box = scrollerOf(filling.section)
+    const view = box.getBoundingClientRect()
+    const at = Math.max(Math.max(view.top, headBottom(box)) + 1, Math.min(y, view.bottom - 2))
+    let nearest = null
+    box.querySelectorAll('tr.nb-record').forEach((tr) => {
+      const r = tr.getBoundingClientRect()
+      const away = at < r.top ? r.top - at : at >= r.bottom ? at - r.bottom + 1 : 0
+      if (!nearest || away < nearest.away) nearest = { tr, away }
+    })
+    if (nearest) filling.to = Number(nearest.tr.dataset.index)
+    markFill()
+  }
+  api.editor.addEventListener('pointermove', (e) => {
+    if (!filling || !e.target.closest || !e.target.closest('.nb-fill-handle')) return
+    const started = filling.y !== null
+    filling.y = e.clientY
+    fillTo(e.clientY)
+    if (!started) requestAnimationFrame(fillScroll)
+  })
+  // Holding the pointer past the top or bottom scrolls the table, faster the
+  // further past it is.
+  function fillScroll() {
+    if (!filling) return
+    const box = scrollerOf(filling.section)
+    const view = box.getBoundingClientRect()
+    const top = headBottom(box)
+    const past = filling.y > view.bottom - 12 ? filling.y - view.bottom + 12 : filling.y < top + 4 ? filling.y - top - 4 : 0
+    if (past && box.scrollHeight > box.clientHeight) {
+      const was = box.scrollTop
+      box.scrollTop += Math.sign(past) * Math.min(60, 3 + Math.abs(past) / 3)
+      if (box.scrollTop !== was) {
+        if (filling.section._nbRows) drawRows(filling.section._nbRows)
+        fillTo(filling.y)
+      }
+    }
+    requestAnimationFrame(fillScroll)
+  }
+  const endFill = (apply) => {
+    if (!filling) return
+    const { section, field, from } = filling
+    const range = fillRange()
+    section.querySelectorAll('.nb-fill-target').forEach((td) => td.classList.remove('nb-fill-target'))
+    section.classList.remove('nb-filling')
+    filling = null
+    if (apply) applyFill(section, field, from, range)
+  }
+  api.editor.addEventListener('pointerup', () => endFill(true))
+  api.editor.addEventListener('pointercancel', () => endFill(false))
+  api.editor.addEventListener('dblclick', (e) => {
+    const handle = e.target.closest && e.target.closest('.nb-fill-handle')
+    const section = handle && handle.closest('.note-block-section')
+    if (!editable(section)) return
+    e.preventDefault()
+    const from = Number(handle.closest('tr.nb-live').dataset.index)
+    applyFill(section, handle.closest('td').dataset.field, from, [from + 1, Infinity])
+  })
+
+  // ─── Dragging a column's edge ───────────────────────────────────────
+  // All of the table's columns keep the widths they have, and the dragged one
+  // follows the pointer, so nothing else moves. Double-click fits the column
+  // to its longest value.
+  let resizing = null // { section, table, id, x, start, widths, moved }
+  function widthsNow(table) {
+    const of = (cell) => (cell ? cell.getBoundingClientRect().width : 0)
+    const head = table.tHead.rows[0]
+    return {
+      lead: of(head.querySelector('.nb-rownum-col')),
+      cols: [...head.querySelectorAll('th[data-sort-field]')].map(of),
+      tail: of(head.querySelector('.nb-actions-col')),
+    }
+  }
+  function keepWidths(section, schema, cols) {
+    saveView(section, (view) => {
+      view.w = Object.fromEntries(schema.fields.map((f, i) => [f.id, Math.round(Math.min(MAX_COLUMN, Math.max(MIN_COLUMN, cols[i])))]))
+    })
+  }
+  api.editor.addEventListener('pointerdown', (e) => {
+    const edge = e.target.closest && e.target.closest('.nb-col-resize')
+    const section = edge && edge.closest('.note-block-section')
+    if (!editable(section) || e.button !== 0) return
+    e.preventDefault()
+    const table = edge.closest('table')
+    const widths = widthsNow(table)
+    const index = section._nbTable.schema.fields.findIndex((f) => f.id === edge.closest('th').dataset.sortField)
+    if (index < 0) return
+    resizing = { section, table, index, x: e.clientX, start: widths.cols[index], widths, moved: false, anchor: topRow(section) }
+    edge.setPointerCapture(e.pointerId)
+  })
+  api.editor.addEventListener('pointermove', (e) => {
+    if (!resizing) return
+    const by = e.clientX - resizing.x
+    if (!resizing.moved && Math.abs(by) < 3) return
+    const { section, table, index, start, widths } = resizing
+    if (!resizing.moved) {
+      resizing.moved = true
+      section.classList.add('nb-widening')
+      table.classList.add('nb-fixed')
+    }
+    widths.cols[index] = Math.min(MAX_COLUMN, Math.max(MIN_COLUMN, start + by))
+    setColumns(table, widths)
+    if (section._nbRows) drawRows(section._nbRows, { anchor: resizing.anchor })
+  })
+  // Draws a section whose columns' widths changed, with the same record at the
+  // top of the view.
+  function redrawAt(section, anchor) {
+    draw(section)
+    if (anchor && section._nbRows) drawRows(section._nbRows, { anchor })
+  }
+  const endResize = (keep) => {
+    if (!resizing) return
+    const { section, widths, moved, anchor } = resizing
+    resizing = null
+    if (!moved) return
+    section.classList.remove('nb-widening')
+    if (keep) keepWidths(section, section._nbTable.schema, widths.cols)
+    redrawAt(section, anchor)
+  }
+  api.editor.addEventListener('pointerup', () => endResize(true))
+  api.editor.addEventListener('pointercancel', () => endResize(false))
+  // (A click on the edge is not a click on the heading, which sorts.)
+  api.editor.addEventListener(
+    'click',
+    (e) => {
+      if (!e.target.closest || !e.target.closest('.nb-col-resize')) return
+      e.preventDefault()
+      e.stopPropagation()
+    },
+    true,
+  )
+  api.editor.addEventListener('dblclick', (e) => {
+    const edge = e.target.closest && e.target.closest('.nb-col-resize')
+    const section = edge && edge.closest('.note-block-section')
+    if (!editable(section)) return
+    e.preventDefault()
+    fitColumn(section, edge.closest('th').dataset.sortField)
+  })
+  function fitColumn(section, id) {
+    const { schema, records } = readSection(section)
+    const index = schema.fields.findIndex((f) => f.id === id)
+    const table = section.querySelector('.nb-edit-table')
+    if (index < 0 || !table) return
+    const anchor = topRow(section)
+    const { cols } = widthsNow(table)
+    cols[index] = Math.ceil(Math.min(800, needsOf(section, schema, records)[index].full))
+    keepWidths(section, schema, cols)
+    redrawAt(section, anchor)
+  }
+
   // Tab past the last box of the row being edited opens the next record
   // (Shift+Tab before the first, the one above).
   api.editor.addEventListener('keydown', (e) => {
@@ -891,10 +1977,11 @@
     const boxes = [...row.querySelectorAll('[data-nb], .nb-now')]
     const edge = e.shiftKey ? boxes[0] : boxes[boxes.length - 1]
     if (!edge || !(edge === e.target || edge.contains(e.target))) return
-    const next = e.shiftKey ? row.previousElementSibling : row.nextElementSibling
-    if (!next || !next.matches('.nb-record')) return
+    const { ids } = section._nbTable
+    const next = ids[ids.indexOf(row.dataset.id) + (e.shiftKey ? -1 : 1)]
+    if (!next) return
     e.preventDefault()
-    const opened = setLive(section, next.dataset.id)
+    const opened = setLive(section, next)
     const targets = opened ? [...opened.querySelectorAll('[data-nb]')] : []
     const target = e.shiftKey ? targets[targets.length - 1] : targets[0]
     if (target) target.focus()
@@ -914,10 +2001,12 @@
     const sortField = schema.fields.find((f) => f.sort)
     if (!sortField || sortField.id !== box.dataset.nb) return
     const recordId = box.closest('.nb-record').dataset.id
-    const before = [...section.querySelectorAll('.nb-record')].map((r) => r.dataset.id).join()
-    if (ordered(recordsOf(section), schema).map((r) => r.id).join() === before) return
+    const before = section._nbTable.ids.join()
+    const records = recordsOf(section)
+    const ids = ordered(records, schema).map((r) => r.id)
+    if (ids.join() === before && ids.join() === section._nbOrder.join()) return
     const hadFocus = document.activeElement === box
-    draw(section)
+    writeRecords(section, records, section._nbOrder)
     if (hadFocus) focusField(section, recordId, box.dataset.nb)
   })
   api.editor.addEventListener('keydown', (e) => {
@@ -934,6 +2023,7 @@
   api.editor.addEventListener('click', (e) => {
     const section = e.target.closest('.note-block-section')
     if (!editable(section)) return
+    if (e.target.closest('.nb-col-menu')) return
     if (designClick(section, e)) return
     const record = e.target.closest('.nb-record')
     const id = record && record.dataset.id
@@ -992,16 +2082,10 @@
   // Sealed notes and Sealed Notes can still sort, filter and export.
   document.addEventListener('click', (e) => {
     const section = e.target.closest && e.target.closest('.note-block-section.nb-locked')
-    if (!section) return
+    if (!section || e.target.closest('.nb-col-menu')) return
     const heading = e.target.closest('th[data-sort-field]')
     if (heading) sortBy(section, heading.dataset.sortField)
     else if (e.target.closest('.nb-export')) exportCsv(section)
-  })
-  document.addEventListener('input', (e) => {
-    if (!e.target.matches || !e.target.matches('.nb-locked .nb-filter')) return
-    const section = e.target.closest('.note-block-section')
-    viewOf(section).query = e.target.value
-    drawBody(section)
   })
 
   function sortBy(section, fieldId) {
@@ -1012,6 +2096,198 @@
     drawBody(section)
   }
 
+  // ─── The headings' ▾: sort and filter, as in a spreadsheet ──────────
+  // ▾ on a Table heading opens a menu outside the note (never saved): Sort
+  // A to Z / Z to A, a list of the column's values to tick (with a search
+  // box and Select All), Clear Filter and, in a note you can change, Edit
+  // Column (the field's settings). Filters, like a heading's sort, last
+  // until the note is opened again; the count shows "n of m" meanwhile.
+  const colMenu = el('div', 'nb-col-pop')
+  colMenu.hidden = true
+  colMenu.setAttribute('role', 'dialog')
+  document.body.append(colMenu)
+  let colAt = null // { section, id, anchor }
+
+  function closeColMenu() {
+    colMenu.hidden = true
+    colAt = null
+  }
+  function openColMenu(section, id, anchor) {
+    closeFieldMenu()
+    if (colAt && colAt.section === section && colAt.id === id) return closeColMenu()
+    colAt = { section, id }
+    drawColMenu()
+    const search = colMenu.querySelector('.nb-cp-search')
+    if (search) search.focus()
+  }
+  function drawColMenu(keepQuery = '') {
+    if (!colAt || !colAt.section.isConnected) return closeColMenu()
+    const { section, id } = colAt
+    const { schema, records } = readSection(section)
+    const f = schema.fields.find((x) => x.id === id)
+    if (!f) return closeColMenu()
+    const view = viewOf(section)
+    const counts = new Map()
+    records.forEach((r) => {
+      const key = filterKey(r, f)
+      counts.set(key, (counts.get(key) || 0) + 1)
+    })
+    const keys = [...counts.keys()].sort((a, b) => (!a - !b) || a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+    const allowed = view.filters[id] || null
+    const labelOf = (key) => (f.type === 'checkbox' ? (key ? 'Ticked' : 'Not ticked') : key || '(Blanks)')
+
+    const sortA = button('nb-cp-item', f.type === 'number' || f.type === 'function' ? 'Sort Smallest to Largest' : 'Sort A to Z')
+    sortA.addEventListener('click', () => setSort(1))
+    const sortZ = button('nb-cp-item', f.type === 'number' || f.type === 'function' ? 'Sort Largest to Smallest' : 'Sort Z to A')
+    sortZ.addEventListener('click', () => setSort(-1))
+    const setSort = (dir) => {
+      view.sort = { id, dir }
+      drawBody(section)
+      closeColMenu()
+    }
+    const search = el('input', 'nb-cp-search')
+    search.type = 'search'
+    search.placeholder = 'Search values…'
+    search.value = keepQuery
+    const list = el('div', 'nb-cp-list')
+    const all = document.createElement('input')
+    all.type = 'checkbox'
+    const allLabel = el('label', 'nb-cp-value nb-cp-all')
+    allLabel.append(all, ' (Select All)')
+    const boxes = []
+    keys.forEach((key) => {
+      const box = document.createElement('input')
+      box.type = 'checkbox'
+      box.checked = !allowed || allowed.has(key)
+      box.dataset.key = key
+      const line = el('label', 'nb-cp-value')
+      line.append(box, ` ${labelOf(key)}`, el('span', 'nb-cp-count', String(counts.get(key))))
+      line.dataset.text = labelOf(key).toLowerCase()
+      boxes.push(box)
+      list.append(line)
+    })
+    const syncAll = () => {
+      const shown = boxes.filter((b) => !b.parentElement.hidden)
+      all.checked = shown.length > 0 && shown.every((b) => b.checked)
+      all.indeterminate = !all.checked && shown.some((b) => b.checked)
+    }
+    const applyFilter = () => {
+      const ticked = boxes.filter((b) => b.checked).map((b) => b.dataset.key)
+      if (ticked.length === keys.length) delete view.filters[id]
+      else view.filters[id] = new Set(ticked)
+      drawBody(section)
+      section.querySelectorAll('th[data-sort-field]').forEach((th) => {
+        const on = Boolean(view.filters[th.dataset.sortField])
+        th.classList.toggle('nb-filtered', on)
+        const b = th.querySelector('.nb-col-menu')
+        if (b) {
+          b.classList.toggle('nb-col-menu-on', on)
+          b.textContent = on ? '⧩' : '▾'
+        }
+      })
+      clear.disabled = !view.filters[id]
+    }
+    const filterList = () => {
+      const q = search.value.trim().toLowerCase()
+      list.querySelectorAll('.nb-cp-value:not(.nb-cp-all)').forEach((line) => (line.hidden = Boolean(q) && !line.dataset.text.includes(q)))
+      syncAll()
+    }
+    search.addEventListener('input', filterList)
+    // Enter in the search: only the values it matches.
+    search.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return
+      e.preventDefault()
+      boxes.forEach((b) => (b.checked = !b.parentElement.hidden))
+      syncAll()
+      applyFilter()
+    })
+    all.addEventListener('change', () => {
+      boxes.forEach((b) => {
+        if (!b.parentElement.hidden) b.checked = all.checked
+      })
+      syncAll()
+      applyFilter()
+    })
+    list.addEventListener('change', (e) => {
+      if (e.target === all) return
+      syncAll()
+      applyFilter()
+    })
+    const clear = button('nb-cp-item', 'Clear Filter')
+    clear.disabled = !allowed
+    clear.addEventListener('click', () => {
+      delete view.filters[id]
+      draw(section)
+      closeColMenu()
+    })
+    const parts = [el('div', 'nb-cp-title', fieldLabel(f)), sortA, sortZ, el('hr'), clear, search, allLabel, list]
+    if (editable(section)) {
+      const edit = button('nb-cp-item', 'Edit Column…')
+      edit.addEventListener('click', () => {
+        closeColMenu()
+        openFieldMenu(section, id, 'head')
+      })
+      const fit = button('nb-cp-item', 'Fit Column Width')
+      fit.addEventListener('click', () => {
+        closeColMenu()
+        fitColumn(section, id)
+      })
+      parts.push(el('hr'), edit, fit)
+      if (hasWidths(section, schema)) {
+        const reset = button('nb-cp-item', 'Reset All Widths')
+        reset.title = 'Let the table size its columns to their contents again'
+        reset.addEventListener('click', () => {
+          closeColMenu()
+          const anchor = topRow(section)
+          saveView(section, (view) => (view.w = {}))
+          redrawAt(section, anchor)
+        })
+        parts.push(reset)
+      }
+    }
+    colMenu.replaceChildren(...parts)
+    list.prepend(allLabel)
+    filterList()
+    colMenu.hidden = false
+    placeColMenu()
+  }
+  function placeColMenu() {
+    if (!colAt) return
+    const anchor = colAt.section.querySelector(`.nb-col-menu[data-col-menu="${CSS.escape(colAt.id)}"]`)
+    if (!anchor) return closeColMenu()
+    const rect = (anchor.closest('th') || anchor).getBoundingClientRect()
+    const width = colMenu.offsetWidth
+    const height = colMenu.offsetHeight
+    let top = rect.bottom + 4
+    if (top + height > innerHeight - 8 && rect.top - height - 4 > 8) top = rect.top - height - 4
+    colMenu.style.left = `${Math.max(8, Math.min(rect.right - width, innerWidth - width - 8))}px`
+    colMenu.style.top = `${Math.max(8, top)}px`
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('.nb-col-menu[data-col-menu]')
+    const section = b && b.closest('.note-block-section')
+    if (!section) return
+    e.preventDefault()
+    openColMenu(section, b.dataset.colMenu, b)
+  })
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (colMenu.hidden || colMenu.contains(e.target) || (e.target.closest && e.target.closest('.nb-col-menu'))) return
+      closeColMenu()
+    },
+    true,
+  )
+  colMenu.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return
+    e.preventDefault()
+    e.stopPropagation()
+    closeColMenu()
+  })
+  addEventListener('scroll', (e) => colMenu.hidden || colMenu.contains(e.target) || placeColMenu(), true)
+  addEventListener('resize', () => colMenu.hidden || placeColMenu())
+  document.addEventListener('notes:shown', closeColMenu)
+
   // ─── Designing fields in the note ───────────────────────────────────
   // The Fields button opens a bar above a section's records: its name, add-button
   // text, layout and order, and its fields as chips (click one for its menu;
@@ -1019,10 +2295,12 @@
   // column. The menu (outside the note, so it is never saved) changes a
   // field's name, type, choices, wrapping and options, moves it, or deletes it.
   //
-  // Changes apply to this section only. A section that followed a template
+  // Changes apply to this section first. A section that followed a template
   // becomes its own copy (data-block-type '' and data-block-from the
-  // template's id); the bar then offers to update that template or save the
-  // fields as a new one. Ctrl+Z does not undo field changes.
+  // template's id); the bar then offers Save (the changes go into that
+  // template, so every section of it gets them) or Save As… (a new template
+  // with them). Done without either keeps them in this section only. Ctrl+Z
+  // does not undo field changes.
 
   const BLANKS = {
     table: () => ({ name: 'Table', addLabel: 'Add Row', layout: 'table', fields: [field(uid('f'), 'Name', 'text'), field(uid('f'), 'Value', 'text'), field(uid('f'), 'Notes', 'long')] }),
@@ -1040,11 +2318,16 @@
   // Saves a section's new fields (and records, when values changed with them).
   function writeSchema(section, schema, records) {
     commitPending()
+    schema = api.cleanBlockSchema(schema)
+    const was = api.cleanBlockSchema(parse(section.dataset.blockSchema))
+    const old = recordsOf(section)
+    const now = records || recordsOf(section)
+    if (followMoves(was, old, schema, now, { columns: true })) records = now
     if (section.dataset.blockType) {
       section.dataset.blockFrom = section.dataset.blockType
       section.dataset.blockType = ''
     }
-    section.dataset.blockSchema = JSON.stringify(api.cleanBlockSchema(schema))
+    section.dataset.blockSchema = JSON.stringify(schema)
     if (records) section.dataset.blockRecords = JSON.stringify(records)
     draw(section)
     api.markDirty()
@@ -1098,12 +2381,12 @@
     const foot = el('div', 'nb-design-foot')
     const from = !type && section.dataset.blockFrom ? typeById(section.dataset.blockFrom) : null
     const note = el('span', 'nb-design-note')
-    if (type) note.textContent = `Fields from the “${type.name}” template. Changing them here changes this section only, then offers to update the template.`
-    else if (from) note.textContent = `Changed in this note, from the “${from.name}” template. The template and its other sections are unchanged.`
+    if (type) note.textContent = `Fields from the “${type.name}” template. After a change, Save puts it into the template (every section of it), or Save As… makes a new template.`
+    else if (from) note.textContent = `Changed here, from the “${from.name}” template. Save puts the changes into the template and every section of it; Save As… makes a new template with them. Done keeps them in this section only.`
     else note.textContent = 'This section’s fields are its own. Save them as a template to use them again.'
     foot.append(note)
-    if (from) foot.append(button('btn secondary sm nb-design-update', `Update “${from.name}”`, `Save these fields and this layout into the “${from.name}” template`))
-    if (!type) foot.append(button('btn secondary sm nb-design-save', from ? 'Save as new template…' : 'Save as template…'))
+    if (from) foot.append(button('btn secondary sm nb-design-update', 'Save', `Save these fields and this layout into the “${from.name}” template, for every section of it`))
+    if (!type) foot.append(button('btn secondary sm nb-design-save', from ? 'Save As…' : 'Save as template…', from ? 'Save these fields and this layout as a new template' : ''))
     foot.append(button('btn sm nb-design-done', 'Done'))
     bar.append(top, fields, foot)
     return bar
@@ -1277,6 +2560,37 @@
       choices.addEventListener('change', () => setChoices(splitChoices(choices.value)))
       parts.push(row('Choices', choices))
     }
+    if (f.type === 'function') {
+      const formula = el('input', 'nb-fm-formula')
+      formula.type = 'text'
+      formula.value = f.formula
+      formula.placeholder = '=B2*C2'
+      formula.spellcheck = false
+      formula.autocomplete = 'off'
+      const problem = el('div', 'nb-fm-problem')
+      const showProblem = () => {
+        problem.textContent = window.NoteFormulas ? window.NoteFormulas.check(formula.value) : ''
+        problem.hidden = !problem.textContent
+      }
+      showProblem()
+      formula.addEventListener('input', showProblem)
+      const apply = () => changeField((g) => (g.formula = formula.value.trim()), { redrawMenu: false })
+      formula.addEventListener('change', apply)
+      formula.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return
+        e.preventDefault()
+        apply()
+      })
+      parts.push(row('Formula', formula), problem)
+      const letters = schema.fields.map((x, i) => `${window.NoteFormulas ? window.NoteFormulas.column(i) : i + 1} ${fieldLabel(x)}`).join(' · ')
+      parts.push(
+        el(
+          'div',
+          'nb-fm-hint',
+          `As in Calc, written for the first record (row 2) and filled down: B2 is the next record’s B3; $B$2 stays put. B:B is the whole column. A record’s cell can have its own formula or value: click it and type. Columns: ${letters}.`,
+        ),
+      )
+    }
     if (wraps(f)) {
       const wrap = choose(WRAPS, f.wrap)
       wrap.addEventListener('change', () => changeField((g) => (g.wrap = wrap.value)))
@@ -1296,9 +2610,9 @@
     }
     flag('header', 'Title', 'Show this field in the card’s title', layout === 'card')
     flag('inline', 'Beside', 'On the same row as the field before it', layout !== 'table' && index > 0)
-    flag('carry', 'Carry', 'A new record starts with the previous record’s value', true)
+    flag('carry', 'Carry', 'A new record starts with the previous record’s value', f.type !== 'function')
     flag('now', 'Now', 'A new record starts with the current date and time', f.type === 'datetime')
-    flag('sort', 'Order by this', 'Show the records in this field’s order (one field per section)', true, (g, s, on) => s.fields.forEach((x) => (x.sort = on && x.id === g.id)))
+    flag('sort', 'Order by this', 'Show the records in this field’s order (one field per section)', f.type !== 'function', (g, s, on) => s.fields.forEach((x) => (x.sort = on && x.id === g.id)))
     parts.push(flags)
     const tools = el('div', 'nb-fm-tools')
     const across = layout === 'table'
@@ -1377,10 +2691,18 @@
     const out = copyOf(records)
     let dropped = 0
     let unformatted = 0
-    out.forEach((r) => {
-      if (!hasValue(r, f)) return
+    out.forEach((r, index) => {
+      // (A Function field's results are on the original records.)
+      const from = f.type === 'function' ? records[index] : r
+      if (!hasValue(from, f)) return
+      if (to === 'function') {
+        dropped++
+        delete r.v[f.id]
+        if (r.h) delete r.h[f.id]
+        return
+      }
       r.v = r.v || {}
-      let text = textOf(r, f).trim()
+      let text = textOf(from, f).trim()
       if (f.type === 'checkbox') text = text ? 'Yes' : ''
       if (f.type === 'datetime') text = text.replace('T', ' ')
       const html = r.h && r.h[f.id]
@@ -1438,7 +2760,8 @@
     if (dropped || unformatted) {
       const plural = (n) => (n === 1 ? '' : 's')
       const parts = []
-      if (dropped && to === 'choice') parts.push(`${dropped} value${plural(dropped)} ${dropped === 1 ? 'doesn’t' : 'don’t'} match any of the choices and will be removed`)
+      if (dropped && to === 'function') parts.push(`its ${dropped} value${plural(dropped)} will be replaced by the formula’s results`)
+      else if (dropped && to === 'choice') parts.push(`${dropped} value${plural(dropped)} ${dropped === 1 ? 'doesn’t' : 'don’t'} match any of the choices and will be removed`)
       else if (dropped) parts.push(`${dropped} value${plural(dropped)} can’t be read as ${typeName(to)} and will be removed`)
       if (unformatted) parts.push(`${unformatted} value${plural(unformatted)} will lose formatting (bold, lists, links or cards)`)
       const ok = await api.ask({
@@ -1533,10 +2856,15 @@
     flushLabel()
     const { schema } = readSection(section)
     const taken = new Set(loadTypes().map((t) => t.name.trim().toLowerCase()))
+    const from = section.dataset.blockFrom ? typeById(section.dataset.blockFrom) : null
+    let suggested = schema.name
+    for (let n = 2; taken.has(suggested.trim().toLowerCase()); n++) suggested = `${schema.name} ${n}`
     const name = await api.ask({
-      title: 'Save as template',
-      message: 'Insert Template will offer it, with these fields and this layout. This section then follows the template.',
-      input: schema.name,
+      title: from ? 'Save As' : 'Save as template',
+      message: from
+        ? `A new template with these fields and this layout. This section then follows it; “${from.name}” and its other sections stay as they are.`
+        : 'Insert Template will offer it, with these fields and this layout. This section then follows the template.',
+      input: suggested,
       confirmText: 'Save',
       validate: (v) => (!v.trim() ? 'Give it a name.' : taken.has(v.trim().toLowerCase()) ? 'A template already has that name.' : ''),
     })
@@ -1556,9 +2884,9 @@
     if (!from) return draw(section)
     const { schema } = readSection(section)
     const ok = await api.ask({
-      title: 'Update template',
-      message: `Save this section’s fields and layout into the “${from.name}” template? New sections get them, and its sections in other notes change the next time they are shown (values of fields it no longer has are hidden there, not deleted).`,
-      confirmText: 'Update',
+      title: `Save “${from.name}”`,
+      message: `Put these fields and this layout into the “${from.name}” template? Every section of it, in every note, gets them (values of fields it no longer has are hidden, not deleted).`,
+      confirmText: 'Save',
     })
     if (!ok || !section.isConnected) return
     saveTypes(loadTypes().map((t) => (t.id === from.id ? cleanType({ ...schema, id: from.id }) : t)))
@@ -1573,9 +2901,13 @@
   // its formatting). Import adds records from a file whose first line names
   // the fields (by name; other columns are left out).
   // Comma-separated, with "quoted" cells that may hold commas, "" and line
-  // breaks (as spreadsheets save them). Returns a list of rows of cells.
+  // breaks (as spreadsheets save them). Tab-, semicolon- and pipe-separated
+  // files work too: the separator is the one the first line has most of.
+  // Returns a list of rows of cells.
   function parseCsv(text) {
     const src = String(text || '').replace(/^\ufeff/, '')
+    const firstLine = src.split(/\r?\n/, 1)[0]
+    const sep = [',', '\t', ';', '|'].map((d) => [d, firstLine.split(d).length]).sort((x, y) => y[1] - x[1])[0][0]
     const rows = []
     let row = []
     let cell = ''
@@ -1591,7 +2923,7 @@
       } else if (ch === '"' && !cell.trim()) {
         quoted = true
         cell = ''
-      } else if (ch === ',') {
+      } else if (ch === sep) {
         row.push(cell)
         cell = ''
       } else if (ch === '\n' || ch === '\r') {
@@ -1636,9 +2968,25 @@
     if (!tools) return
     const { schema, records } = readSection(section)
     const rows = ordered(records, schema).map((record) =>
-      schema.fields.map((f) => (f.type === 'datetime' ? textOf(record, f).replace('T', ' ') : textOf(record, f))),
+      schema.fields.map((f) => (f.type === 'datetime' ? textOf(record, f).replace('T', ' ') : valueTextOf(record, f))),
     )
     tools.download(schema.name || 'records', schema.fields.map(fieldLabel), rows)
+  }
+
+  // A file with more rows than the section can hold: says so, and how many
+  // would be left out, before anything is added. false to stop.
+  const count = (n) => n.toLocaleString()
+  async function tooMany(name, rows, room, has = 0) {
+    const most = `A template section holds up to ${count(api.BLOCK_MAX_RECORDS)} records`
+    if (!room) {
+      await api.ask({ title: 'Too many records', message: `${most}, and this one is full. Put the rest in another section.`, alertOnly: true })
+      return false
+    }
+    return api.ask({
+      title: 'Too many records',
+      message: `${most}${has ? `, and this one has ${count(has)}` : ''}. ${name} has ${count(rows)}: only its first ${count(room)} would be added, and ${count(rows - room)} left out. Split the file to keep them all.`,
+      confirmText: `Add ${count(room)}`,
+    })
   }
 
   const csvInput = el('input')
@@ -1666,7 +3014,10 @@
     const [header = [], ...body] = lines
     const norm = (t) => String(t).trim().toLowerCase()
     const map = header.map((name) => schema.fields.find((f) => norm(fieldLabel(f)) === norm(name) || norm(f.id) === norm(name)) || null)
-    const used = map.filter(Boolean)
+    // Function fields are worked out, so the results an export wrote for them
+    // aren't brought back as fixed values (a formula in the file is).
+    const worked = [...new Set(map.filter((f, i) => f && f.type === 'function' && body.some((cells) => cells[i] && !cells[i].startsWith('='))))]
+    const used = map.filter((f, i) => f && (f.type !== 'function' || body.some((cells) => (cells[i] || '').startsWith('='))))
     if (!body.length || !used.length) {
       await api.ask({
         title: 'Import CSV',
@@ -1677,10 +3028,13 @@
       })
       return
     }
+    const room = Math.max(0, api.BLOCK_MAX_RECORDS - records.length)
+    if (body.length > room && !(await tooMany(file.name, body.length, room, records.length))) return
+    body.splice(room)
     const skipped = header.filter((_, i) => !map[i])
     const ok = await api.ask({
       title: 'Import CSV',
-      message: `Add ${body.length} record${body.length === 1 ? '' : 's'} from ${file.name}? Columns used: ${used.map(fieldLabel).join(', ')}.${skipped.length ? ` Left out (no field of that name): ${skipped.join(', ')}.` : ''}`,
+      message: `Add ${body.length} record${body.length === 1 ? '' : 's'} from ${file.name}? Columns used: ${used.map(fieldLabel).join(', ')}.${skipped.length ? ` Left out (no field of that name): ${skipped.join(', ')}.` : ''}${worked.length ? ` Worked out by ${worked.length === 1 ? 'its formula' : 'their formulas'}, not taken from the file: ${worked.map(fieldLabel).join(', ')}.` : ''}`,
       confirmText: 'Add',
     })
     if (!ok || !editable(section)) return
@@ -1691,6 +3045,7 @@
       map.forEach((f, i) => {
         const value = String(cells[i] || '').trim()
         if (!f || !value) return
+        if (f.type === 'function' && !value.startsWith('=')) return
         if (rich(f)) h[f.id] = api.textToFieldHtml(value)
         else if (f.type === 'checkbox') {
           if (yes.test(value)) v[f.id] = '1'
@@ -1710,9 +3065,9 @@
   // Just its icon (a section of records); the name is in its tooltip.
   const insertButton = button('btn sm btn-icon-only', '')
   insertButton.insertAdjacentHTML('afterbegin', '<svg aria-hidden="true" class="btn-icon" fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16"><rect height="16" rx="1.5" width="18" x="3" y="4"></rect><path d="M3 9h18"></path><path d="M7 13h3M13.5 13H17M7 16.5h3M13.5 16.5H17"></path></svg>')
-  insertButton.setAttribute('aria-label', 'Insert template (Alt+P)')
+  insertButton.setAttribute('aria-label', 'Insert template (Alt+T)')
   insertButton.id = 'notes-insert-block'
-  insertButton.title = 'Insert Template: a template section (such as Systems or a Log), or a blank table, cards or form, at the cursor (Alt+P)'
+  insertButton.title = 'Insert Template: a template section (such as Systems or a Log), or a blank table, cards or form, at the cursor (Alt+T)'
   varButton.before(insertButton)
 
   const pickOverlay = el('div', 'modal-overlay')
@@ -1730,6 +3085,11 @@
         <button class="btn secondary sm" type="button" data-blank="table">Blank table</button>
         <button class="btn secondary sm" type="button" data-blank="card">Blank cards</button>
         <button class="btn secondary sm" type="button" data-blank="form">Blank form</button>
+      </div>
+      <div class="nb-pick-blank">
+        <span class="form-hint">Or make a template from a file:</span>
+        <button class="btn secondary sm" id="nb-pick-csv" type="button" title="Make a table template whose fields are the column headings of a CSV file">Create from CSV…</button>
+        <input accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values" hidden id="nb-pick-csv-file" type="file">
       </div>
       <div class="modal-actions">
         <span class="note-command-spacer"></span>
@@ -1829,6 +3189,155 @@
     if (blank) insertBlank(blank.dataset.blank)
   })
   pickOverlay.querySelector('#nb-pick-cancel').addEventListener('click', closePicker)
+
+  // ─── Create from CSV ────────────────────────────────────────────────
+  // Create from CSV… reads a CSV (or tab-separated) file and asks "Are these
+  // headings okay?" with its first row as the field names; Define my own
+  // opens them as a list to change (one per line). Create saves a Table
+  // template with a Short text field per heading and puts a section of it at
+  // the cursor, with the file's rows as records if that box is ticked.
+  const csvOverlay = el('div', 'modal-overlay')
+  csvOverlay.id = 'nb-csv-modal'
+  csvOverlay.setAttribute('role', 'dialog')
+  csvOverlay.setAttribute('aria-modal', 'true')
+  csvOverlay.setAttribute('aria-labelledby', 'nb-csv-title')
+  csvOverlay.innerHTML = `
+    <div class="modal nb-csv-dialog">
+      <h2 id="nb-csv-title">Are these headings okay?</h2>
+      <p class="form-hint" id="nb-csv-about"></p>
+      <ol class="nb-csv-heads" id="nb-csv-heads"></ol>
+      <div class="form-group" id="nb-csv-own-group" hidden>
+        <label for="nb-csv-own">Field names, one per line</label>
+        <textarea id="nb-csv-own" rows="8" spellcheck="false"></textarea>
+      </div>
+      <div class="form-group">
+        <label for="nb-csv-name">Template name</label>
+        <input id="nb-csv-name" type="text" maxlength="200">
+      </div>
+      <label class="nb-csv-rows"><input id="nb-csv-rows" type="checkbox"> <span id="nb-csv-rows-text"></span></label>
+      <div class="modal-actions">
+        <button class="btn secondary" id="nb-csv-own-btn" type="button">Define My Own</button>
+        <span class="note-command-spacer"></span>
+        <button class="btn secondary" id="nb-csv-cancel" type="button">Cancel</button>
+        <button class="btn" id="nb-csv-ok" type="button">Use These Headings</button>
+      </div>
+    </div>`
+  document.body.appendChild(csvOverlay)
+  const csvFile = pickOverlay.querySelector('#nb-pick-csv-file')
+  const csvOwn = csvOverlay.querySelector('#nb-csv-own')
+  let csvData = null // { rows, file }
+  let csvMine = false
+
+  function openCsv(rows, fileName) {
+    csvData = { rows, file: fileName }
+    csvMine = false
+    const heads = rows[0].map((h) => h.trim())
+    csvOverlay.querySelector('#nb-csv-about').textContent = `The first row of ${fileName} gives ${heads.length} ${heads.length === 1 ? 'field' : 'fields'}, each Short text in a Table template.`
+    const list = csvOverlay.querySelector('#nb-csv-heads')
+    list.replaceChildren(...heads.map((h) => el('li', h ? '' : 'nb-empty', h || '(empty: called Field n)')))
+    list.hidden = false
+    csvOwn.value = heads.join('\n')
+    csvOverlay.querySelector('#nb-csv-own-group').hidden = true
+    csvOverlay.querySelector('#nb-csv-own-btn').hidden = false
+    csvOverlay.querySelector('#nb-csv-ok').textContent = 'Use These Headings'
+    csvOverlay.querySelector('#nb-csv-name').value = fileName.replace(/\.[^.]+$/, '').slice(0, 200)
+    const count = rows.length - 1
+    const box = csvOverlay.querySelector('#nb-csv-rows')
+    box.checked = false
+    box.disabled = count < 1
+    csvOverlay.querySelector('#nb-csv-rows-text').textContent = count ? `Also add the file’s ${count} ${count === 1 ? 'row' : 'rows'} as records` : 'The file has no rows under the headings'
+    csvOverlay.classList.add('open')
+    csvOverlay.querySelector('#nb-csv-ok').focus()
+  }
+  const closeCsv = () => {
+    csvOverlay.classList.remove('open')
+    csvData = null
+  }
+
+  async function createFromCsv() {
+    if (!csvData) return
+    const adding = csvOverlay.querySelector('#nb-csv-rows').checked ? csvData.rows.length - 1 : 0
+    if (adding > api.BLOCK_MAX_RECORDS) {
+      if (!(await tooMany(csvData.file || 'The file', adding, api.BLOCK_MAX_RECORDS))) return
+      csvData.rows.splice(api.BLOCK_MAX_RECORDS + 1)
+    }
+    const names = (csvMine ? csvOwn.value.split('\n') : csvData.rows[0]).map((h) => h.trim())
+    if (csvMine) while (names.length && !names[names.length - 1]) names.pop()
+    if (!names.some(Boolean)) {
+      csvOwn.focus()
+      return
+    }
+    const used = new Set()
+    const fields = names.slice(0, 100).map((label, i) => {
+      const base = (label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `field-${i + 1}`).slice(0, 60)
+      let id = base
+      for (let n = 2; used.has(id); n++) id = `${base}-${n}`
+      used.add(id)
+      return field(id, label || `Field ${i + 1}`, 'text')
+    })
+    const name = csvOverlay.querySelector('#nb-csv-name').value.trim() || 'From CSV'
+    const type = cleanType({ id: uid('bt'), name, addLabel: '', layout: 'table', fields })
+    // Rows match fields by their place, so Define My Own lines up with the
+    // file's columns in order.
+    const records = csvOverlay.querySelector('#nb-csv-rows').checked
+      ? csvData.rows.slice(1).map((row) => {
+          const v = {}
+          type.fields.forEach((f, i) => {
+            const value = (row[i] || '').trim()
+            if (value) v[f.id] = value.slice(0, 20000)
+          })
+          return { id: uid('r'), v }
+        })
+      : []
+    saveTypes([...loadTypes(), type])
+    closeCsv()
+    closePicker()
+    api.restoreSelection()
+    const shell = api.blockShell({ blockType: type.id, blockSchema: JSON.stringify(schemaOf(type)), blockRecords: JSON.stringify(records) })
+    api.replaceCaretBlock(`${shell.outerHTML}<p><br></p>`)
+    api.blockSectionsIn(api.editor).forEach((section) => {
+      if (!section.querySelector('.nb-head')) draw(section)
+    })
+    api.afterEdit()
+  }
+
+  pickOverlay.querySelector('#nb-pick-csv').addEventListener('click', () => {
+    csvFile.value = ''
+    csvFile.click()
+  })
+  csvFile.addEventListener('change', async () => {
+    const file = csvFile.files && csvFile.files[0]
+    if (!file) return
+    let rows = []
+    try {
+      rows = parseCsv(await file.text())
+    } catch {}
+    if (!rows.length || !rows[0].some((c) => c.trim())) {
+      await api.ask({ title: 'Create from CSV', message: `No headings were found in ${file.name}.`, confirmText: 'OK', alertOnly: true })
+      return
+    }
+    openCsv(rows, file.name)
+  })
+  csvOverlay.querySelector('#nb-csv-own-btn').addEventListener('click', () => {
+    csvMine = true
+    csvOverlay.querySelector('#nb-csv-heads').hidden = true
+    csvOverlay.querySelector('#nb-csv-own-group').hidden = false
+    csvOverlay.querySelector('#nb-csv-own-btn').hidden = true
+    csvOverlay.querySelector('#nb-csv-ok').textContent = 'Create'
+    csvOwn.focus()
+  })
+  csvOverlay.querySelector('#nb-csv-ok').addEventListener('click', createFromCsv)
+  csvOverlay.querySelector('#nb-csv-cancel').addEventListener('click', closeCsv)
+  csvOverlay.addEventListener('click', (e) => {
+    if (e.target === csvOverlay) closeCsv()
+  })
+  csvOverlay.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      closeCsv()
+    }
+  })
   pickOverlay.addEventListener('click', (e) => {
     if (e.target === pickOverlay) closePicker()
   })
@@ -1841,7 +3350,26 @@
   })
 
   // For note-templates.js (the starter note preset) and sealed-tomes.js.
+  // A variable's value changed (note-vars.js): Function fields that read
+  // Rich text fields with variables in them work their results out again.
+  function refreshFormulas(root) {
+    api.blockSectionsIn(root).forEach((section) => {
+      if (!section.querySelector('.nb-record') || !(section.dataset.blockRecords || '').includes('data-var-id')) return
+      const { schema, records } = readSection(section)
+      if (hasFx(schema)) refreshResults(section, schema, records)
+    })
+  }
+
   window.NoteBlocks = {
+    parseCsv,
+    refreshFormulas,
+    // For searching a note whose long tables only have some rows on the page.
+    findRows,
+    placeMatch,
+    showMatch,
+    height,
+    // For Markdown export: works out the Function fields' results.
+    withResults,
     draw,
     drawAll,
     // After cards are redrawn from the Spell Book (notes.js refreshCards):

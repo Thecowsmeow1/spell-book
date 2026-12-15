@@ -52,7 +52,7 @@ To try it without a database, use `DATABASE_URL=memory:`. Nothing is kept when t
 With `SPELLBOOK_PASSWORD` set, every page, file and API request needs signing in first. Opening Spell Book shows a sign-in page; the right password gives the browser a session for 30 days, renewed each time Spell Book is opened. **Settings → Data → Database Server → Sign Out** ends it.
 
 - The session is a signed cookie (HttpOnly, SameSite=Lax, and Secure with `COOKIE_SECURE=1` or when the proxy says the browser used HTTPS). It's signed with a key made from the password, so sessions survive restarts, and **changing the password signs every browser out**.
-- Guessing is slowed: each check runs scrypt; a wrong password waits a second; after 10 wrong passwords from one address in 15 minutes that address is locked out for the rest of the 15 minutes, and after 50 in total sign-in is locked for everyone (browsers already signed in keep working). Wrong passwords are logged with the address.
+- Guessing is slowed: each check runs scrypt; a wrong password waits a second; after 10 wrong passwords from one address in 15 minutes that address is locked out for the rest of the 15 minutes, and after 50 in total sign-in is locked for everyone (browsers already signed in keep working). Guesses sent at the same time are counted too. Wrong passwords are logged with the address.
 - If a session ends while Spell Book is open, changes stay in the browser, the Save button says **Not saved**, and a banner offers **Sign in**. After signing in they're saved.
 - The password is only read from the environment. Use a long one (the server warns under 12 characters).
 
@@ -79,7 +79,7 @@ To update Spell Book, copy the new files over `app/` and restart the `app` conta
 - **First time with an empty database:** it starts with whatever is already in this browser.
 - **Two browsers at once:** the data is saved in parts, one for each of Commands, Scripts, Terms, Compendium notes and each group of settings. A browser saves only the parts it changed, and each part has a version number in the database. So commands in one browser and the Compendium in the other merge by themselves, with no prompt.
 - **A part changed in both browsers:** the browser that saves second is refused for that part only (everything else it changed is still saved) and a banner offers **Keep mine (overwrite theirs)** or **Use theirs (reload)**. Nothing is overwritten silently. Two browsers adding different commands count as the same part (Commands), so the second one gets this banner.
-- **Seeing the other browser's changes:** an open page checks the database every 15 seconds. When another browser changed a part you have not touched here, a banner says which one and offers **Reload**. Until you reload, the page keeps showing its own copy.
+- **Seeing the other browser's changes:** an open page checks the database every 15 seconds. When another browser changed a part you have not touched here, a banner says which one and offers **Reload**. Until you reload, the page keeps showing its own copy. If you changed the same part here by the time you click it, you're asked which one to keep.
 - **Settings → Data → Database Server** can turn the database off for one browser, overwrite the database with this browser's data, or replace this browser's data with the database's.
 
 ## What is stored

@@ -326,7 +326,8 @@
     const walker = document.createTreeWalker(api.editor, NodeFilter.SHOW_TEXT)
     while (walker.nextNode()) {
       const textNode = walker.currentNode
-      if (textNode.parentElement.closest('[contenteditable="false"], .note-var, a, code, pre, .nb-rich')) continue
+      const host = textNode.parentElement.closest('[contenteditable]')
+      if ((host && host.getAttribute('contenteditable') === 'false') || textNode.parentElement.closest('.note-var, a, code, pre, .nb-rich')) continue
       const hits = [...textNode.nodeValue.matchAll(pattern)]
       if (hits.length) found.push({ textNode, hits })
     }
@@ -407,7 +408,9 @@
 
   window.NoteEnv = {
     // For duplicating and note presets: a copy keeps its variables (with
-    // their ids, so the copied chips still match).
+    // their ids, so the copied chips still match). A duplicate keeps what is
+    // typed in their Value boxes too (copyValues); a note from a preset starts
+    // with those empty, so its variables show their Default values.
     varsOf: (id) => varsOf(id).map((v) => ({ ...v })),
     setVars(id, vars) {
       const envs = loadEnv()
@@ -415,6 +418,14 @@
       else delete envs[id]
       saveEnv(envs)
       if (id === shownId) drawRows(varsOf(id))
+      changed()
+    },
+    copyValues(from, to) {
+      const all = loadValues()
+      if (!all[from]) return
+      all[to] = { ...all[from] }
+      writeJson(VALUES_KEY, all)
+      if (to === shownId) drawRows(varsOf(to))
       changed()
     },
     // For note-vars.js: the node's variables with their current values.
@@ -586,7 +597,7 @@
   // and still, with a Copy button, instead of as the editor's code boxes.
   function drawCodeBlocks(root, nodeId) {
     if (typeof highlightCode !== 'function') return
-    root.querySelectorAll(':scope > pre').forEach((pre) => {
+    root.querySelectorAll(':scope > pre, .note-column > pre').forEach((pre) => {
       pre.querySelectorAll('br').forEach((br) => br.replaceWith('\n'))
       const code_text = pre.textContent
       // Copy as the editor's code box has it (a sealed note's, which shows
@@ -616,12 +627,14 @@
     const body = document.createElement('div')
     body.className = 'notes-editor sealed-body'
     body.innerHTML = api.sanitize(entry.node.html || '')
+    if (api.findStickyLines) api.findStickyLines(body)
+    if (window.NoteColumns) window.NoteColumns.draw(body, { readOnly: !editable })
     api.cardsIn(body).forEach(api.drawCard)
     api.termLinksIn(body).forEach(api.drawTermLink)
     // Block sections (note-blocks.js) are shown, not edited, here; cards in
     // their Rich text fields are drawn with them.
     if (window.NoteBlocks) {
-      body.querySelectorAll('.note-block-section').forEach((section) => window.NoteBlocks.draw(section, { readOnly: !editable }))
+      body.querySelectorAll('.note-block-section').forEach((section) => window.NoteBlocks.draw(section, { readOnly: !editable, nodeId: entry.node.id }))
     }
     // An archived note is locked everywhere (the Archive tab and Branch view):
     // its cards' fields can't be changed; only its Variables' Values can.
@@ -630,12 +643,16 @@
     })
     // Variable chips show this note's values (note-vars.js).
     if (window.NoteVars) window.NoteVars.draw(body, entry.node.id)
+    // Tools are shown with what was typed in them, locked (note-tools.js).
+    if (window.NoteTools) window.NoteTools.draw(body, { readOnly: true, nodeId: entry.node.id })
     if (editable && api.drawCodeBlock) {
-      body.querySelectorAll(':scope > pre').forEach((pre) => {
+      body.querySelectorAll(':scope > pre, .note-column > pre').forEach((pre) => {
         api.drawCodeBlock(pre, { sealed: false, nodeId: entry.node.id })
         if (window.NoteCodeSave) window.NoteCodeSave.addMenu(pre.querySelector('.note-code-head'))
       })
     } else drawCodeBlocks(body, entry.node.id)
+    // Sticky notes at their places, and drawings (note-canvas.js).
+    if (window.NoteCanvas) window.NoteCanvas.draw(body)
     // For the chips' tooltip (note-vars.js).
     body.dataset.envNode = entry.node.id
     body.querySelectorAll('a[href^="http"], a[href^="mailto:"]').forEach((link) => {

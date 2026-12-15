@@ -1,0 +1,127 @@
+/* The size and place of a note's elements (note-elements.js). */
+[data-el-width] {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+[data-el-width][data-el-align='center'] {
+  margin-left: auto !important;
+  margin-right: auto !important;
+}
+[data-el-width][data-el-align='right'] {
+  margin-left: auto !important;
+}
+
+/* A height set by dragging the corner: what doesn't fit scrolls. */
+[data-el-height]:not(pre) {
+  box-sizing: border-box;
+  height: var(--el-height);
+  overflow: auto;
+}
+pre[data-el-height] .note-code-body {
+  height: var(--el-height);
+  overflow: auto;
+}
+pre.sealed-code[data-el-height] {
+  height: var(--el-height);
+  overflow: auto;
+}
+
+/* The layer over the part of the note in view. */
+.note-el-layer {
+  position: absolute;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+}
+.note-el-layer[hidden],
+.note-el-layer [hidden] {
+  display: none;
+}
+.note-el-corner {
+  position: absolute;
+  z-index: 1;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  color: var(--muted);
+  cursor: nwse-resize;
+  opacity: 0.75;
+  pointer-events: auto;
+  touch-action: none;
+}
+.note-el-corner svg {
+  display: block;
+}
+.note-el-corner.on-left {
+  cursor: nesw-resize;
+}
+.note-el-corner.on-left svg {
+  transform: scaleX(-1);
+}
+.note-el-corner.on-paper {
+  color: #4b5563;
+}
+.note-el-corner.on-image {
+  background: rgba(17, 24, 39, 0.65);
+  color: #fff;
+}
+/* An info box's ×. */
+.note-el-cross {
+  position: absolute;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  pointer-events: auto;
+}
+.note-el-corner:hover,
+.note-el-corner:focus-visible {
+  color: var(--accent);
+  opacity: 1;
+}
+.note-el-corner.on-paper:hover,
+.note-el-corner.on-paper:focus-visible {
+  color: #111827;
+}
+.note-el-corner:focus-visible {
+  outline: 2px solid var(--accent);
+}
+body.note-el-resizing,
+body.note-el-resizing * {
+  cursor: nwse-resize !important;
+  user-select: none;
+}
+body.note-el-resizing-left,
+body.note-el-resizing-left * {
+  cursor: nesw-resize !important;
+}
+/* (A tool's page would take the pointer as it passes over it.) */
+body.note-el-resizing iframe {
+  pointer-events: none;
+}
+.note-el-outline {
+  position: absolute;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--accent), transparent 88%);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+.note-el-frame {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+.note-el-size {
+  position: absolute;
+  z-index: 2;
+  transform: translateX(-50%);
+  padding: 0 0.35rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: 0.72rem;
+}

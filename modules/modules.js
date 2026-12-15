@@ -8,6 +8,5 @@ window.SPELLBOOK_MODULES = [
   'spells',
   'compendium',
   'tools',
-  'attack',
   'games',
 ]

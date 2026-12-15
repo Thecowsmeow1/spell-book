@@ -26,6 +26,9 @@
  *             this window closes (Spells' Import Manager), and settings,
  *             which reload the page, wait for it
  *   csv       { name, write(data) }: the part can be exported as a CSV file
+ *   fromStorage(storage)  the part's data from a data file's storage
+ *             (spellbook-data.json, whole or Select & Export's notes-only
+ *             one), or null
  *
  * Other export formats come from SpellBook.exportFormat({ id, label, parts,
  * write(parts) }): `parts` names the parts it takes (others are greyed out
@@ -265,7 +268,17 @@
       const accepted = part.accept(value)
       if (accepted) parts[id] = accepted
     }
-    if (data.app === FORMAT) {
+    if (data.app === 'spellbook-data' && data.storage && typeof data.storage === 'object') {
+      // A data file: each part takes what it keeps there.
+      moduleParts().forEach((part) => {
+        if (!part.fromStorage) return
+        try {
+          offer(part.id, part.fromStorage(data.storage))
+        } catch {
+          // Not readable: that part is skipped.
+        }
+      })
+    } else if (data.app === FORMAT) {
       const p = data.parts || {}
       moduleParts().forEach((part) => offer(part.id, p[part.id]))
       if (p.appearance && p.appearance.colors) parts.appearance = p.appearance

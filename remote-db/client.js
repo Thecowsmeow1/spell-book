@@ -18,6 +18,9 @@
  * on only one side merge on their own; only a part changed in both browsers
  * is a conflict, and then the user chooses.
  *
+ * Values each browser keeps for itself (host.isDataKey is false) are neither
+ * sent nor taken, also when an older version put one in the database.
+ *
  * With sign-in on (SPELLBOOK_PASSWORD on the server), a request made after
  * the session ended gets 401: a banner offers Sign in. Changes stay in this
  * browser meanwhile and are saved after signing in. Settings has Sign Out.
@@ -106,6 +109,8 @@
     }
 
     // ── talking to the server
+    // timeout: until the answer starts. Sending counts, so a save gets longer
+    // the more it sends (put).
     async function request(url, options = {}, timeout = 8000) {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeout)
@@ -115,6 +120,8 @@
           ...options,
           signal: controller.signal,
         })
+      } catch (err) {
+        throw controller.signal.aborted ? new Error('The database server took too long to answer.') : err
       } finally {
         clearTimeout(timer)
       }
@@ -153,11 +160,14 @@
       }
     }
 
+    const ourKeys = (map) => Object.fromEntries(Object.entries(map || {}).filter(([key]) => host.isDataKey(key)))
+
     async function getSnapshot() {
-      const response = await request('/api/snapshot')
+      const response = await request('/api/snapshot', {}, 30000)
       if (response.status === 401) throw signInError()
       if (!response.ok) throw new Error('The database server did not answer.')
-      return response.json()
+      const data = await response.json()
+      return { ...data, storage: ourKeys(data.storage), revs: ourKeys(data.revs) }
     }
 
     async function put(body) {
@@ -169,7 +179,8 @@
         // only allows this for small requests).
         keepalive: text.length < 60000,
         body: text,
-      })
+        // Enough for a slow line (about 0.2 Mbit/s).
+      }, 15000 + text.length / 25)
       if (response.status === 401) throw signInError()
       if (!response.ok) {
         let message = 'The database server could not save.'
@@ -197,7 +208,7 @@
       const storage = host.snapshot().storage
       const result = await put({ snapshot: { storage } })
       const base = {}
-      for (const key of Object.keys(result.revs)) {
+      for (const key of Object.keys(ourKeys(result.revs))) {
         base[key] = [result.revs[key], fingerprint(storage[key])]
       }
       saveBase(base)
@@ -221,6 +232,7 @@
     // ── resolving a part that was changed in both browsers
     async function useMine(keys) {
       const current = await status()
+      if (!current) throw new Error('The database server did not answer.')
       const storage = host.snapshot().storage
       const changes = {}
       const removed = []
@@ -234,17 +246,31 @@
       if (!conflicts.length) host.markSaved()
     }
 
-    async function useTheirs(keys) {
+    // ask: not for parts that were changed here too by now (a note still
+    // being typed, say): those are a conflict, and the user chooses.
+    async function useTheirs(keys, { ask = false } = {}) {
       const data = await getSnapshot()
+      host.collect()
       const base = loadBase()
+      if (ask) {
+        const { changes, removed } = localChanges(host.snapshot().storage, base)
+        const clash = keys.filter((key) => key in changes || removed.includes(key))
+        if (clash.length) {
+          conflicts = [...new Set([...conflicts, ...clash])]
+          host.setError(`${labelsOf(clash)} changed in another browser; waiting for your choice.`)
+          showConflict(clash)
+          return
+        }
+      }
       keys.forEach((key) => {
         host.setData(key, key in data.storage ? data.storage[key] : null)
         base[key] = [data.revs[key] || 0, fingerprint(data.storage[key])]
       })
       saveBase(base)
       conflicts = conflicts.filter((key) => !keys.includes(key))
+      // (Other parts changed here are noticed and saved at the next start.)
       host.markSaved()
-      window.DataFile.reload()
+      window.DataFile.reload({ replaced: true })
     }
 
     function showConflict(keys) {
@@ -367,7 +393,7 @@
       const storage = host.snapshot().storage
       const { changes, removed } = localChanges(storage, base)
       const mine = new Set([...Object.keys(changes), ...removed])
-      const elsewhere = Object.keys(found.revs).filter(
+      const elsewhere = Object.keys(ourKeys(found.revs)).filter(
         (key) => found.revs[key] !== ((base[key] && base[key][0]) || 0) && !mine.has(key),
       )
       const signature = elsewhere.map((key) => `${key}:${found.revs[key]}`).sort().join('|')
@@ -376,7 +402,7 @@
       host.showBanner(
         `${labelsOf(elsewhere)} changed in another browser. Reload to see the changes.`,
         [
-          { label: 'Reload', primary: true, run: () => useTheirs(elsewhere) },
+          { label: 'Reload', primary: true, run: () => useTheirs(elsewhere, { ask: true }) },
           { label: 'Not now', run: host.closeBanner },
         ],
       )
@@ -607,7 +633,7 @@
         if (!confirm("Replace the data in this browser with the database's data?")) return
         try {
           await adapter.pull()
-          window.DataFile.reload()
+          window.DataFile.reload({ replaced: true })
         } catch (err) {
           alert('Could not load from the database: ' + (err.message || err))
         }

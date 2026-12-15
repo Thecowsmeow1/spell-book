@@ -1,5 +1,7 @@
 /*
- * The Games tab: the list of games (games-list.js) and the player.
+ * The Games tab: the list of games and the player. The games are folders in
+ * modules/games/; js/core/folder-list.js finds them (games-list.js, which
+ * Settings → Games → Rescan writes, or the database server's list).
  *
  * A game runs in a sandboxed frame (scripts only), so it can't read or change
  * Spell Book's data, open windows or leave the page; it also can't use the
@@ -28,15 +30,25 @@
   const SpellBook = window.SpellBook
   const SAVE_KEY = 'spellbook_games_v1'
   const MAX_SAVE = 200 * 1024
-  const FOLDER = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 
-  const games = (Array.isArray(window.SPELLBOOK_GAMES) ? window.SPELLBOOK_GAMES : [])
-    .filter((game) => game && typeof game.folder === 'string' && FOLDER.test(game.folder) && !game.folder.includes('..'))
-    .map((game) => ({
-      folder: game.folder,
-      title: String(game.title || game.folder.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())),
-      description: String(game.description || ''),
-    }))
+  // The games: folders in modules/games/ (js/core/folder-list.js finds them;
+  // Settings → Games picks the folder and rescans).
+  const finder = window.SpellBookFolders.create({
+    tab: 'games',
+    noun: 'game',
+    manifest: 'game.json',
+    global: 'SPELLBOOK_GAMES',
+    marker: ['games.js'],
+    onChange: (what) => {
+      if (what === 'list') {
+        games = finder.items()
+        renderList()
+        if (current && !find(current.folder)) showList()
+      }
+      document.dispatchEvent(new CustomEvent('spellbook:games-changed', { detail: { what } }))
+    },
+  })
+  let games = finder.items()
   const find = (folder) => games.find((game) => game.folder === folder) || null
 
   const library = document.getElementById('games-library')
@@ -115,7 +127,7 @@
     if (!games.length) {
       const empty = document.createElement('p')
       empty.className = 'games-empty'
-      empty.textContent = 'No games yet. Put a game’s folder in modules/games/ and add it to games-list.js.'
+      empty.textContent = 'No games yet. Put a game’s folder in modules/games/, then press Rescan in Settings → Games.'
       grid.append(empty)
       return
     }
@@ -149,7 +161,7 @@
         hello()
         frame.focus()
       })
-      frame.src = `modules/games/${encodeURIComponent(game.folder)}/index.html`
+      frame.src = `modules/games/${encodeURIComponent(game.folder)}/${game.page.split('/').map(encodeURIComponent).join('/')}`
       wrap.replaceChildren(frame)
     }
     titleEl.textContent = game.title
@@ -192,6 +204,32 @@
   // Tell the game when Spell Book's colors change.
   document.addEventListener('spellbook:theme', hello)
 
+  // Settings → Games: the games folder.
+  let panel = null
+  SpellBook.settingsSection({
+    id: 'games',
+    tab: 'games',
+    label: 'Games',
+    order: 55,
+    render: (section) => {
+      panel = window.SpellBookFolders.panel(section, finder, {
+        hint:
+          'Put a game’s folder in <code>modules/games/</code>: anything with an HTML page. ' +
+          'Pick that folder once here and Spell Book lists its games in <code>games-list.js</code>, which then loads by itself. ' +
+          'After adding or removing a folder, press <strong>Rescan</strong>. Through the database server, new folders show by themselves. ' +
+          'An optional <code>game.json</code> in a game’s folder sets its title, description, page and place in the list: <code>{ "title": "…", "description": "…", "order": 10 }</code>.',
+      })
+    },
+  })
+  document.addEventListener('spellbook:games-changed', () => panel && panel.render())
+  document.addEventListener('spellbook:settings-open', () => panel && panel.render())
+  document.getElementById('games-folder').addEventListener('click', () => {
+    const button = document.getElementById('btn-settings')
+    if (button) button.click()
+    if (typeof window.showSettingsTab === 'function') window.showSettingsTab('module-games')
+  })
+
   renderList()
+  finder.discover()
   SpellBook.provide('games', { list: () => games.map((game) => ({ ...game })), play, showList })
 })()

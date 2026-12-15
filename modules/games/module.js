@@ -1,6 +1,7 @@
 /*
  * The Games page: HTML games played inside Spell Book. Each game is a folder
- * in modules/games/ with an index.html, listed in games-list.js. games.js
+ * in modules/games/ with an HTML page, found by js/core/folder-list.js
+ * (games-list.js, or the database server's list). games.js
  * draws the list and plays a game in a sandboxed frame; it explains how a
  * game can keep its scores in the data file. Tic-Tac-Toe comes with it.
  * See js/core/pages.js for how modules work.
@@ -16,7 +17,7 @@ SpellBook.module({
     <div class="games-library" id="games-library">
       <div class="games-head">
         <h2>Games</h2>
-        <p class="form-hint">Each game is a folder in <code>modules/games/</code> with an <code>index.html</code>, listed in <code>modules/games/games-list.js</code>.</p>
+        <p class="form-hint">Each game is a folder in <code>modules/games/</code> with an HTML page. After adding one, press Rescan in Settings → Games. <button class="btn sm secondary" id="games-folder" type="button" title="Pick the games folder and rescan it (Settings → Games)">Games Folder…</button></p>
       </div>
       <div class="games-grid" id="games-grid"></div>
     </div>

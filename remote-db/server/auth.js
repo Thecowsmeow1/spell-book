@@ -109,6 +109,7 @@ function createAuth({ password, secureCookies = false, trustProxy = false } = {}
     const now = Date.now()
     failures.set(client, [...(failures.get(client) || []), now])
     allFailures.push(now)
+    return now
   }
 
   async function check(text) {
@@ -123,11 +124,15 @@ function createAuth({ password, secureCookies = false, trustProxy = false } = {}
       console.warn(`Sign-in locked for ${client} (too many wrong passwords).`)
       return 'locked'
     }
+    // Counted as wrong until it's known to be right, so guesses sent at the
+    // same time can't all get in before the first one is counted.
+    const counted = fail(client)
     if (typeof text === 'string' && text && (await check(text))) {
       failures.delete(client)
+      const at = allFailures.indexOf(counted)
+      if (at >= 0) allFailures.splice(at, 1)
       return 'ok'
     }
-    fail(client)
     console.warn(`Wrong password from ${client}.`)
     await new Promise((resolve) => setTimeout(resolve, FAIL_DELAY))
     return 'wrong'
@@ -194,10 +199,11 @@ function loginPage({ next = '/', message = '' } = {}) {
 </html>`
 }
 
-// Where to go after signing in: only a path on this server.
+// Where to go after signing in: only a path on this server. (Browsers drop
+// tabs and line breaks from addresses, so "/<tab>/host" would be another site.)
 function safeNext(value) {
   const text = typeof value === 'string' ? value : ''
-  return /^\/(?![/\\])/.test(text) && !/[\r\n]/.test(text) ? text : '/'
+  return /^\/(?![/\\])/.test(text) && !/[\x00-\x1f\x7f]/.test(text) ? text : '/'
 }
 
 module.exports = { createAuth, loginPage, safeNext }

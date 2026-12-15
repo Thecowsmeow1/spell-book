@@ -382,11 +382,25 @@
       entries.forEach((entry) => {
         if (!entry.isIntersecting) return
         lazy.unobserve(entry.target)
-        fillPreview(entry.target.closest('.notes-branch-note'))
+        fillKeepingPlace(entry.target.closest('.notes-branch-note'))
       })
     },
     { root: page, rootMargin: '800px 0px' },
   )
+
+  // A note drawn above the open one pushes it down; while the open note is
+  // in view it stays where it is on screen (the browser's own scroll
+  // anchoring doesn't help at the very top of the page, where a new or
+  // revealed note often starts).
+  function fillKeepingPlace(section) {
+    const open = activeId && sections.get(activeId)
+    const above = open && section && section !== open && section.compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING
+    const view = page.getBoundingClientRect()
+    const top = above ? open.getBoundingClientRect().top : 0
+    const inView = above && top < view.bottom && open.getBoundingClientRect().bottom > view.top
+    fillPreview(section)
+    if (inView) page.scrollTop += open.getBoundingClientRect().top - top
+  }
 
   function fillPreview(section) {
     if (!section || section.dataset.id === activeId) return
@@ -408,6 +422,7 @@
       body.dataset.placeholder = api.isSealed(node.id) ? 'Empty' : 'Empty: click to write'
     }
     slot.replaceChildren(body)
+    if (window.NoteCanvas) window.NoteCanvas.settle(body)
     section.classList.add('drawn')
     // Drawn locked or editable: sync redraws it when that changes.
     section.dataset.locked = String(!editable)
@@ -494,6 +509,7 @@
       slot.replaceChildren(editor)
       moveHeaderTo(section)
       section.classList.add('active', 'drawn')
+      if (window.NoteCanvas) window.NoteCanvas.settle(editor)
       if (!fromPage) section.scrollIntoView({ block: 'start' })
     }
     fromPage = false
@@ -562,13 +578,57 @@
     }
   }
 
+  // A click in the margin beside a note's text (the page's side margins or
+  // the note's own padding) counts as one on the nearest point of that line.
+  function besideText(e) {
+    if (e.target !== page && !e.target.matches('.notes-branch-note')) return null
+    const section = [...page.querySelectorAll('.notes-branch-note')].find((el) => {
+      const box = el.getBoundingClientRect()
+      return e.clientY >= box.top && e.clientY <= box.bottom
+    })
+    if (!section) return null
+    const body = section.dataset.id === activeId ? editor : section.querySelector('.notes-branch-preview')
+    if (!body) return null
+    const box = body.getBoundingClientRect()
+    if (e.clientY < box.top || e.clientY > box.bottom) return null
+    const style = getComputedStyle(body)
+    const left = box.left + parseFloat(style.paddingLeft) + 1
+    const right = box.right - parseFloat(style.paddingRight) - 1
+    return { section, x: Math.min(Math.max(e.clientX, left), right), y: e.clientY }
+  }
+
   page.addEventListener('click', (e) => {
-    // The space below the last note: write at the end of the open note.
-    if (e.target === page && activeId && !api.isSealed(activeId)) {
+    // The end of a drag that selected text: the selection stays (the
+    // clicks below that place the cursor are left out).
+    const selection = getSelection()
+    const dragged = selection.rangeCount > 0 && !selection.isCollapsed && page.contains(selection.getRangeAt(0).commonAncestorContainer)
+    if (dragged && (e.target === page || e.target.matches('.notes-branch-note'))) return
+    const beside = besideText(e)
+    if (beside) {
+      if (beside.section.dataset.id !== activeId) {
+        activate(beside.section, beside.x, beside.y)
+      } else if (!api.isSealed(activeId)) {
+        const range = caretAt(beside.x, beside.y)
+        if (range && editor.contains(range.startContainer)) {
+          editor.focus({ preventScroll: true })
+          const selection = getSelection()
+          selection.removeAllRanges()
+          selection.addRange(range)
+        }
+      }
+      return
+    }
+    // The space below the last note, or below the open note's text inside
+    // it: write at the end of the open note.
+    const belowOpen =
+      e.target.matches('.notes-branch-note') &&
+      e.target.dataset.id === activeId &&
+      e.clientY > editor.getBoundingClientRect().bottom
+    if ((e.target === page || belowOpen) && activeId && !api.isSealed(activeId)) {
       editor.focus()
-      // After a card, template or code block that ends the note, a new line.
+      // After a card, template section or code block that ends the note, a new line.
       const last = editor.lastElementChild
-      if (last && last.matches('.note-command, pre.note-code')) {
+      if (last && last.matches('.note-command, pre.note-code, .note-block-section, .note-columns')) {
         const line = document.createElement('p')
         line.appendChild(document.createElement('br'))
         last.after(line)
@@ -615,7 +675,7 @@
     }
     if (section.dataset.id === activeId) {
       // The name heads the editor's own note: put the caret at its start.
-      if (e.target.closest('.notes-branch-head') && !api.isSealed(activeId)) editor.focus()
+      if (e.target.closest('.notes-branch-head') && !api.isSealed(activeId) && !dragged) editor.focus()
       return
     }
     // Copy buttons in drawn code still copy.
@@ -671,6 +731,11 @@
   window.NoteBranch = {
     sync,
     isOn: () => on,
+    // Scrolls the page to a note's section (the tree's row clicked again).
+    reveal(id) {
+      const section = !page.hidden && sections.get(id)
+      if (section) section.scrollIntoView({ block: 'start' })
+    },
     // A pressed branch button: this note on its own.
     close(id) {
       setOn(false)

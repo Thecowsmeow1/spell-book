@@ -26,6 +26,9 @@
  *   - Markdown files and images (.zip): a "Selected notes" folder with a file
  *     per note (front matter as in Import / Export's Markdown export, its
  *     order: the list's) and images in assets/.
+ *   - Spell Book data file, notes only (.json): a spellbook-data.json holding
+ *     just these notes, as one "Selected notes" tome, for Import / Export in
+ *     another Spell Book (a note's listed subnotes stay under it).
  * A note's subnotes come along only when they're in the list too.
  *
  * The list is a working set, not a setting: it lives in this page until it's
@@ -442,6 +445,7 @@
     ;[
       ['One Markdown file (.md)', exportOne],
       ['Markdown files, images and attachments (.zip)', exportZip],
+      ['Spell Book data file, notes only (.json)', exportData],
     ].forEach(([label, action]) => {
       const item = document.createElement('button')
       item.type = 'button'
@@ -482,6 +486,34 @@
     const notes = listed().map((about) => ({ ...JSON.parse(JSON.stringify(about.node)), children: [] }))
     const files = await md.withAttachments(md.buildFiles([{ id: 'selected', name: 'Selected notes', nodes: notes }]))
     downloadFile(window.DataFile.backupName('spellbook-selected-notes', 'zip'), md.zip(files), 'application/zip')
+  }
+
+  // A data file (spellbook-data.json) with only these notes, in one tome
+  // called "Selected notes": Import / Export in another Spell Book adds it as
+  // a new tome. A note keeps the subnotes that are in the list too (as its
+  // subnotes); the rest come in the list's order. Pictures in the notes come
+  // along; attachments, kept outside the data file, don't.
+  function exportData() {
+    api.flush()
+    const ids = new Set(list)
+    const clone = (node) => JSON.parse(JSON.stringify(node))
+    const keep = (nodes) => (nodes || []).flatMap((n) => (ids.has(n.id) ? [{ ...n, children: keep(n.children) }] : keep(n.children)))
+    const inside = new Set()
+    const mark = (nodes) => (nodes || []).forEach((n) => (inside.add(n.id), mark(n.children)))
+    const items = listed()
+    items.forEach((about) => mark(about.node.children))
+    const nodes = items.filter((about) => !inside.has(about.node.id)).map((about) => {
+      const node = clone(about.node)
+      return { ...node, children: keep(node.children) }
+    })
+    const tome = { id: `tome-${Date.now().toString(36)}`, name: 'Selected notes', sealed: false, nodes, selectedId: nodes[0] ? nodes[0].id : null }
+    const file = {
+      app: 'spellbook-data',
+      version: 1,
+      savedAt: new Date().toISOString(),
+      storage: { spellbook_notes_v1: JSON.stringify({ version: 2, tomes: [tome], tomeId: tome.id }) },
+    }
+    downloadFile(window.DataFile.backupName('spellbook-data', 'json'), JSON.stringify(file, null, 2), 'application/json')
   }
 
   // ─── The tree's button ──────────────────────────────────────────────

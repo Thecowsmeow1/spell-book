@@ -733,3 +733,42 @@ body.reordering * {
   gap: 0.6rem;
   flex-wrap: wrap;
 }
+/* Settings → Data → Attachments: the on/off switch above the folder controls. */
+.attachments-on {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.25rem 0 0.5rem;
+}
+#attachments-body[hidden] {
+  display: none;
+}
+
+/* A tab's folder in Settings: Choose Folder…, Rescan (js/core/folder-list.js) */
+.folder-list-group + * {
+  margin-top: 1.5rem;
+}
+.folder-list-group h3 {
+  margin-bottom: 0.4rem;
+}
+.folder-list-status {
+  margin: 0.6rem 0 0.5rem;
+  font-size: 0.87rem;
+}
+.folder-list-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.folder-list-actions [hidden],
+.folder-list-message[hidden] {
+  display: none;
+}
+.folder-list-message {
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.folder-list-message.error {
+  color: var(--danger);
+}

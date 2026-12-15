@@ -921,7 +921,7 @@ if (window.DataFile) {
         return
       }
       window.DataFile.importText(text)
-      window.DataFile.reload()
+      window.DataFile.reload({ replaced: true })
     } catch (err) {
       alert('Restore failed: ' + (err.message || err))
     }
@@ -949,7 +949,7 @@ if (window.DataFile) {
         )
       ) {
         window.DataFile.apply(data)
-        window.DataFile.reload()
+        window.DataFile.reload({ replaced: true })
         return
       }
       await window.DataFile.save({ ask: true, verify: true })
@@ -968,6 +968,7 @@ if (window.DataFile) {
     dataFileAction(async () => {
       if (!(await window.DataFile.save({ ask: true, verify: true }))) {
         const state = await window.DataFile.getState()
+        if (state.clash) return // the message at the top of the page asks
         throw new Error(state.lastError || 'The data file could not be saved.')
       }
     }),
@@ -984,7 +985,7 @@ if (window.DataFile) {
         return
       }
       await window.DataFile.loadNow()
-      window.DataFile.reload()
+      window.DataFile.reload({ replaced: true })
     }),
   )
 
@@ -1420,6 +1421,13 @@ document.getElementById('btn-clear-all').addEventListener('click', async () => {
   localStorage.removeItem('spellbook_scratchpad_text_v1')
   localStorage.removeItem('spellbook_collapsed_sections_v1')
   localStorage.removeItem('spellbook_note_width_v1')
+  localStorage.removeItem('spellbook_vimrc_v1')
+  localStorage.removeItem('spellbook_draw_palette_v1')
+  localStorage.removeItem('spellbook_template_search_v1')
+  window.SpellBook.setTabOrder(null)
+  window.SpellBook.allTabsOn()
+  localStorage.removeItem('spellbook_attachments_on_v1')
+  window.dispatchEvent(new Event('spellbook:attachments'))
   localStorage.removeItem('spellbook_note_branch_v1')
   localStorage.removeItem('spellbook_sealed_branch_v1')
   localStorage.removeItem('spellbook_sealed_list_width_v1')
